@@ -1,7 +1,9 @@
 //! The `structured` rule kind: a data-only path and one assertion evaluated
-//! over a parsed YAML document. Nothing in the file is executed or expanded:
-//! the pinned parser emits events, Rulecheck builds a bounded tree from them,
-//! and the path walks that tree.
+//! over a parsed YAML or JSON document. Nothing in the file is executed or
+//! expanded: Rulecheck builds a bounded tree from the input and the path
+//! walks that tree. YAML comes from the pinned parser's events. JSON is first
+//! validated by serde_json, strictly per RFC 8259, and then scanned once for
+//! node spans, with every string decoded by serde_json.
 //!
 //! Semantics (also in docs/src/content/docs/authoring.md):
 //! - Every document of a multi-document file is checked on its own.
@@ -20,13 +22,19 @@
 //!   key at the entry and each extra key at that key. `contains` reports a
 //!   sequence without a scalar item of that text. A node of the wrong kind is
 //!   a finding for all four.
-//! - Scalars compare by their text after unquoting; tags and quoting style are
-//!   ignored and no type resolution happens (`true`, `"true"` and `'true'` are
-//!   all the text "true").
-//! - A file that does not parse, has a duplicate key in any mapping, nests
-//!   deeper or holds more nodes than the limits cannot be judged. So can a
-//!   path, filter or assertion that reaches an alias or looks up keys in a
-//!   mapping with a `<<` merge key, because Rulecheck does not expand either.
+//! - YAML scalars compare by their text after unquoting; tags and quoting
+//!   style are ignored and no type resolution happens (`true`, `"true"` and
+//!   `'true'` are all the text "true"). A rule value must be a string there.
+//! - JSON scalars keep their type. A string rule value matches only a JSON
+//!   string with that decoded text, `true`/`false` only that boolean and
+//!   `null` only null. Numbers never equal a rule value and never match a
+//!   regex, because Rulecheck does not coerce them. Keys are always strings.
+//!   A JSON file is one document, and `<<` is an ordinary JSON key.
+//! - A file that does not parse, has a duplicate key in any mapping (for JSON,
+//!   after decoding escapes), nests deeper or holds more nodes than the limits
+//!   cannot be judged. So can a path, filter or assertion that reaches a YAML
+//!   alias or looks up keys in a mapping with a YAML `<<` merge key, because
+//!   Rulecheck does not expand either.
 use crate::dialect;
 use crate::policy::{Result, Span};
 use regex::Regex;
@@ -52,6 +60,16 @@ pub struct Structure {
 #[serde(rename_all = "kebab-case")]
 enum Format {
     Yaml,
+    Json,
+}
+
+impl Format {
+    fn applies(self, path: &str) -> bool {
+        match self {
+            Self::Yaml => path.ends_with(".yml") || path.ends_with(".yaml"),
+            Self::Json => path.ends_with(".json"),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -106,7 +124,7 @@ enum Each {
 struct Where {
     key: String,
     #[serde(default, deserialize_with = "crate::policy::present")]
-    equals: Option<String>,
+    equals: Option<serde_json::Value>,
     #[serde(default, deserialize_with = "crate::policy::present")]
     matches: Option<String>,
 }
@@ -116,26 +134,46 @@ struct Where {
 enum Assert {
     Present {},
     Absent {},
-    Equals { value: String },
-    NotEquals { value: String },
+    Equals { value: serde_json::Value },
+    NotEquals { value: serde_json::Value },
     HasKey { key: String },
     HasPath { path: Vec<Segment> },
     Matches { pattern: String },
     ExactKeys { keys: Vec<String> },
-    Contains { value: String },
+    Contains { value: serde_json::Value },
+}
+
+/// A rule's scalar value: a string, or for JSON a boolean or null.
+enum Expected {
+    Text(String),
+    Boolean(bool),
+    Null,
+}
+
+impl Expected {
+    /// Whether a node is a scalar equal to this value. A YAML scalar has only
+    /// text; a JSON scalar must also have the same type.
+    fn test(&self, node: &Node) -> bool {
+        match (&node.value, self) {
+            (Value::Scalar(text, Type::Plain | Type::String), Self::Text(want)) => text == want,
+            (Value::Scalar(_, Type::Boolean(value)), Self::Boolean(want)) => value == want,
+            (Value::Scalar(_, Type::Null), Self::Null) => true,
+            _ => false,
+        }
+    }
 }
 
 /// A scalar test, compiled when the policy loads.
 enum Text {
-    Equals(String),
+    Equals(Expected),
     Matches(Regex),
 }
 
 impl Text {
-    fn test(&self, text: &str) -> bool {
+    fn test(&self, node: &Node) -> bool {
         match self {
-            Self::Equals(value) => text == value,
-            Self::Matches(regex) => regex.is_match(text),
+            Self::Equals(value) => value.test(node),
+            Self::Matches(regex) => text(node).is_some_and(|text| regex.is_match(text)),
         }
     }
 }
@@ -150,16 +188,17 @@ enum Step {
 enum Check {
     Present,
     Absent,
-    Equals(String),
-    NotEquals(String),
+    Equals(Expected),
+    NotEquals(Expected),
     HasKey(String),
     HasPath(Vec<Step>),
     Matches(Regex),
     ExactKeys(HashSet<String>),
-    Contains(String),
+    Contains(Expected),
 }
 
 pub struct StructuredMatcher {
+    format: Format,
     path: Vec<Step>,
     check: Check,
 }
@@ -179,8 +218,28 @@ fn regex(pattern: &str, what: &str) -> Result<Regex> {
         .map_err(|err| format!("{what} {pattern:?} is not a valid Rust regex: {err}"))
 }
 
+/// A rule value as written: a string of at most `MAX_VALUE` bytes without
+/// control characters, or for JSON `true`, `false` or `null`.
+fn expected(value: serde_json::Value, format: Format, what: &str) -> Result<Expected> {
+    use serde_json::Value as Json;
+    match (value, format) {
+        (Json::String(text), _) if text_ok(&text) => Ok(Expected::Text(text)),
+        (Json::String(_), _) => Err(format!(
+            "{what} must be at most {MAX_VALUE} bytes without control characters"
+        )),
+        (Json::Bool(value), Format::Json) => Ok(Expected::Boolean(value)),
+        (Json::Null, Format::Json) => Ok(Expected::Null),
+        (value @ (Json::Bool(_) | Json::Null), Format::Yaml) => Err(format!(
+            "{what} {value} needs format: \"json\"; YAML scalars compare by text, so write \"{value}\""
+        )),
+        _ => Err(format!(
+            "{what} must be a string, or with format: \"json\" a boolean or null"
+        )),
+    }
+}
+
 /// Checks the length and text of every segment and compiles `where` filters.
-fn steps(path: Vec<Segment>, what: &str) -> Result<Vec<Step>> {
+fn steps(path: Vec<Segment>, format: Format, what: &str) -> Result<Vec<Step>> {
     if path.len() > MAX_SEGMENTS {
         return Err(format!("provide at most {MAX_SEGMENTS} {what} segments"));
     }
@@ -199,11 +258,8 @@ fn steps(path: Vec<Segment>, what: &str) -> Result<Vec<Step>> {
                     ));
                 }
                 let test = match (filter.equals, filter.matches) {
-                    (Some(value), None) if text_ok(&value) => Text::Equals(value),
-                    (Some(_), None) => {
-                        return Err(format!(
-                            "{what} where equals must be at most {MAX_VALUE} bytes without control characters"
-                        ));
+                    (Some(value), None) => {
+                        Text::Equals(expected(value, format, &format!("{what} where equals"))?)
                     }
                     (None, Some(pattern)) => {
                         Text::Matches(regex(&pattern, &format!("{what} where matches"))?)
@@ -222,18 +278,10 @@ fn steps(path: Vec<Segment>, what: &str) -> Result<Vec<Step>> {
 
 impl Structure {
     pub fn compile(self) -> Result<StructuredMatcher> {
-        let Format::Yaml = self.format;
+        let format = self.format;
         let empty = self.path.is_empty();
-        let path = steps(self.path, "structure path")?;
-        let value = |value: String| {
-            if text_ok(&value) {
-                Ok(value)
-            } else {
-                Err(format!(
-                    "structure assert value must be at most {MAX_VALUE} bytes without control characters"
-                ))
-            }
-        };
+        let path = steps(self.path, format, "structure path")?;
+        let value = |value| expected(value, format, "structure assert value");
         let key = |key: String| {
             if key.is_empty() || !text_ok(&key) {
                 Err(format!(
@@ -266,7 +314,7 @@ impl Structure {
                             .into(),
                     );
                 }
-                Check::HasPath(steps(path, "has-path")?)
+                Check::HasPath(steps(path, format, "has-path")?)
             }
             Assert::Matches { pattern } => {
                 Check::Matches(regex(&pattern, "structure assert pattern")?)
@@ -288,7 +336,11 @@ impl Structure {
                 Check::ExactKeys(set)
             }
         };
-        Ok(StructuredMatcher { path, check })
+        Ok(StructuredMatcher {
+            format,
+            path,
+            check,
+        })
     }
 }
 
@@ -330,7 +382,7 @@ impl ExtractSource {
             );
         }
         Ok(Extractor {
-            path: steps(self.path, "extract path")?,
+            path: steps(self.path, Format::Yaml, "extract path")?,
             take: self.take,
         })
     }
@@ -356,7 +408,7 @@ impl Extractor {
                 };
                 let node = &nodes[index];
                 match &node.value {
-                    Value::Scalar(text) => values.push((
+                    Value::Scalar(text, _) => values.push((
                         text.clone(),
                         Span {
                             start: node.start,
@@ -386,8 +438,19 @@ impl Extractor {
     }
 }
 
+/// What a scalar is. YAML scalars are untyped text; JSON scalars keep their
+/// type, and the text of a boolean, null or number is its source text.
+#[derive(Clone, Copy)]
+enum Type {
+    Plain,
+    String,
+    Boolean(bool),
+    Null,
+    Number,
+}
+
 enum Value {
-    Scalar(String),
+    Scalar(String, Type),
     Sequence(Vec<usize>),
     /// Key and value node pairs, in source order.
     Mapping(Vec<(usize, usize)>),
@@ -420,12 +483,19 @@ struct Selected {
 impl StructuredMatcher {
     /// Every finding in ascending byte order, at most `limit`.
     pub fn find_all(&self, path: &str, content: &str, limit: usize) -> Result<Vec<Span>> {
-        if !(path.ends_with(".yml") || path.ends_with(".yaml")) {
-            return Err(
-                "structured yaml rules apply to .yml and .yaml files; narrow the path scope".into(),
-            );
+        if !self.format.applies(path) {
+            return Err(match self.format {
+                Format::Yaml => {
+                    "structured yaml rules apply to .yml and .yaml files; narrow the path scope"
+                }
+                Format::Json => "structured json rules apply to .json files; narrow the path scope",
+            }
+            .into());
         }
-        let documents = parse(content)?;
+        let documents = match self.format {
+            Format::Yaml => parse(content)?,
+            Format::Json => parse_json(content)?,
+        };
         let mut spans = Vec::new();
         if documents.is_empty() && matches!(self.check, Check::Present) {
             spans.push(Span { start: 0, end: 0 });
@@ -463,21 +533,20 @@ impl StructuredMatcher {
                 (Check::Present, _) => {}
                 (Check::Absent, _) => spans.push(span(selected.at)),
                 (Check::Equals(value), _) => {
-                    if !is_text(nodes, selected.node, value) {
+                    if !value.test(node) {
                         spans.push(span(selected.node));
                     }
                 }
                 (Check::NotEquals(value), _) => {
-                    if is_text(nodes, selected.node, value) {
+                    if value.test(node) {
                         spans.push(span(selected.node));
                     }
                 }
-                (Check::Matches(regex), Value::Scalar(text)) => {
-                    if !regex.is_match(text) {
+                (Check::Matches(regex), _) => {
+                    if !text(node).is_some_and(|text| regex.is_match(text)) {
                         spans.push(span(selected.node));
                     }
                 }
-                (Check::Matches(_), _) => spans.push(span(selected.node)),
                 (Check::HasKey(key), Value::Mapping(pairs)) => {
                     no_merge(nodes, pairs, node)?;
                     if lookup(nodes, pairs, key).is_none() {
@@ -493,8 +562,8 @@ impl StructuredMatcher {
                     no_merge(nodes, pairs, node)?;
                     let mut seen = 0;
                     for &(k, _) in pairs {
-                        match &nodes[k].value {
-                            Value::Scalar(text) if keys.contains(text) => seen += 1,
+                        match text(&nodes[k]) {
+                            Some(text) if keys.contains(text) => seen += 1,
                             _ => spans.push(span(k)),
                         }
                     }
@@ -505,7 +574,7 @@ impl StructuredMatcher {
                     }
                 }
                 (Check::Contains(value), Value::Sequence(items)) => {
-                    if !items.iter().any(|&item| is_text(nodes, item, value)) {
+                    if !items.iter().any(|&item| value.test(&nodes[item])) {
                         if let Some(&item) = items
                             .iter()
                             .find(|&&item| matches!(nodes[item].value, Value::Alias))
@@ -610,9 +679,10 @@ fn kept(nodes: &[Node], index: usize, filter: &Option<(String, Text)>) -> Result
             let Some(selected) = lookup(nodes, pairs, key) else {
                 return Ok(false);
             };
-            match &nodes[selected.node].value {
-                Value::Scalar(text) => Ok(test.test(text)),
-                Value::Alias => Err(alias(&nodes[selected.node])),
+            let value = &nodes[selected.node];
+            match &value.value {
+                Value::Scalar(..) => Ok(test.test(value)),
+                Value::Alias => Err(alias(value)),
                 _ => Ok(false),
             }
         }
@@ -643,8 +713,16 @@ fn reaches(nodes: &[Node], mut index: usize, path: &[Step]) -> Result<bool> {
     Ok(true)
 }
 
-fn is_text(nodes: &[Node], index: usize, text: &str) -> bool {
-    matches!(&nodes[index].value, Value::Scalar(value) if value == text)
+/// The text of a string-like scalar: any YAML scalar or a JSON string.
+fn text(node: &Node) -> Option<&str> {
+    match &node.value {
+        Value::Scalar(text, Type::Plain | Type::String) => Some(text),
+        _ => None,
+    }
+}
+
+fn is_text(nodes: &[Node], index: usize, want: &str) -> bool {
+    text(&nodes[index]) == Some(want)
 }
 
 fn alias(node: &Node) -> String {
@@ -656,7 +734,11 @@ fn alias(node: &Node) -> String {
 }
 
 fn no_merge(nodes: &[Node], pairs: &[(usize, usize)], node: &Node) -> Result<()> {
-    if pairs.iter().any(|(k, _)| is_text(nodes, *k, "<<")) {
+    // Only YAML has merge keys; `<<` is an ordinary JSON key.
+    if pairs
+        .iter()
+        .any(|(k, _)| matches!(&nodes[*k].value, Value::Scalar(text, Type::Plain) if text == "<<"))
+    {
         return Err(format!(
             "the structure path reaches a mapping with a << merge key at {}:{}; Rulecheck does \
              not expand merge keys, so write the keys out or narrow the path scope",
@@ -675,6 +757,111 @@ struct Open {
     key: Option<usize>,
 }
 
+/// A document being built from YAML events or JSON tokens, with the node,
+/// depth and duplicate-key limits shared by both formats.
+struct Tree {
+    /// "YAML" or "JSON", for messages.
+    format: &'static str,
+    nodes: Vec<Node>,
+    open: Vec<Open>,
+    root: Option<usize>,
+    /// Nodes in every document of the file so far.
+    total: usize,
+}
+
+impl Tree {
+    fn new(format: &'static str) -> Self {
+        Self {
+            format,
+            nodes: Vec::new(),
+            open: Vec::new(),
+            root: None,
+            total: 0,
+        }
+    }
+
+    /// Adds a node under the innermost open container, or as the root.
+    fn push(
+        &mut self,
+        value: Value,
+        start: usize,
+        end: usize,
+        line: usize,
+        column: usize,
+    ) -> Result<()> {
+        let format = self.format;
+        self.total += 1;
+        if self.total > MAX_NODES {
+            return Err(format!(
+                "the {format} file has more than {MAX_NODES} nodes; narrow the path scope"
+            ));
+        }
+        let is_container = matches!(value, Value::Sequence(_) | Value::Mapping(_));
+        let is_mapping = matches!(value, Value::Mapping(_));
+        let index = self.nodes.len();
+        self.nodes.push(Node {
+            value,
+            start,
+            end,
+            line,
+            column,
+        });
+
+        match self.open.last_mut() {
+            None => self.root = Some(index),
+            Some(parent) => match &mut self.nodes[parent.node].value {
+                Value::Sequence(items) => items.push(index),
+                Value::Mapping(pairs) => match parent.key.take() {
+                    None => {
+                        if let Value::Scalar(text, _) = &self.nodes[index].value {
+                            let keys = parent.keys.as_mut().expect("mappings track keys");
+                            if !keys.insert(text.clone()) {
+                                return Err(format!(
+                                    "duplicate {format} key {text:?} at {line}:{column}; remove one \
+                                     of them, since a tool may read either value"
+                                ));
+                            }
+                        }
+                        parent.key = Some(index);
+                    }
+                    Some(key) => pairs.push((key, index)),
+                },
+                _ => unreachable!("only containers are open"),
+            },
+        }
+        if is_container {
+            if self.open.len() >= MAX_DEPTH {
+                return Err(format!(
+                    "the {format} file nests deeper than {MAX_DEPTH} levels; narrow the path scope"
+                ));
+            }
+            self.open.push(Open {
+                node: index,
+                keys: is_mapping.then(HashSet::new),
+                key: None,
+            });
+        }
+        Ok(())
+    }
+
+    /// Closes the innermost open container and returns its node index.
+    fn close(&mut self) -> Result<usize> {
+        let closed = self
+            .open
+            .pop()
+            .ok_or_else(|| format!("unbalanced {} input", self.format))?;
+        Ok(closed.node)
+    }
+
+    /// Takes the finished document, if it has a root.
+    fn document(&mut self) -> Option<Document> {
+        self.root.take().map(|root| Document {
+            nodes: std::mem::take(&mut self.nodes),
+            root,
+        })
+    }
+}
+
 /// Parses every document into a bounded tree, without recursion.
 fn parse(content: &str) -> Result<Vec<Document>> {
     // The parser reports character offsets; findings use byte offsets.
@@ -686,10 +873,7 @@ fn parse(content: &str) -> Result<Vec<Document>> {
     let byte = |chars: usize| bytes[chars.min(bytes.len() - 1)];
 
     let mut documents = Vec::new();
-    let mut nodes: Vec<Node> = Vec::new();
-    let mut open: Vec<Open> = Vec::new();
-    let mut root = None;
-    let mut total = 0usize;
+    let mut tree = Tree::new("YAML");
 
     for event in Parser::new_from_str(content) {
         let (event, span) = event.map_err(|err| {
@@ -704,92 +888,172 @@ fn parse(content: &str) -> Result<Vec<Document>> {
         let (start, end) = (byte(span.start.index()), byte(span.end.index()));
         let value = match event {
             Event::DocumentStart(_) => {
-                nodes.clear();
-                root = None;
+                tree.nodes.clear();
+                tree.root = None;
                 continue;
             }
             Event::DocumentEnd => {
                 // A document without content still has an empty plain scalar
-                // root from the parser, so `root` is always set here.
-                if let Some(root) = root.take() {
-                    documents.push(Document {
-                        nodes: std::mem::take(&mut nodes),
-                        root,
-                    });
-                }
+                // root from the parser, so the root is always set here.
+                documents.extend(tree.document());
                 continue;
             }
             Event::SequenceEnd | Event::MappingEnd => {
-                let closed = open.pop().ok_or("unbalanced YAML events")?;
-                let last_end = match &nodes[closed.node].value {
+                let closed = tree.close()?;
+                let nodes = &tree.nodes;
+                let last_end = match &nodes[closed].value {
                     Value::Sequence(items) => items.last().map(|&i| nodes[i].end),
                     Value::Mapping(pairs) => pairs.last().map(|&(_, v)| nodes[v].end),
                     _ => None,
                 };
-                let node = &mut nodes[closed.node];
+                let node = &mut tree.nodes[closed];
                 node.end = last_end.unwrap_or(end).max(node.start);
                 continue;
             }
-            Event::Scalar(text, ..) => Value::Scalar(text.into_owned()),
+            Event::Scalar(text, ..) => Value::Scalar(text.into_owned(), Type::Plain),
             Event::Alias(_) => Value::Alias,
             Event::SequenceStart(..) => Value::Sequence(Vec::new()),
             Event::MappingStart(..) => Value::Mapping(Vec::new()),
             Event::StreamStart | Event::StreamEnd | Event::Nothing => continue,
         };
-
-        total += 1;
-        if total > MAX_NODES {
-            return Err(format!(
-                "the YAML file has more than {MAX_NODES} nodes; narrow the path scope"
-            ));
-        }
-        let is_container = matches!(value, Value::Sequence(_) | Value::Mapping(_));
-        let is_mapping = matches!(value, Value::Mapping(_));
-        let index = nodes.len();
-        nodes.push(Node {
-            value,
-            start,
-            end,
-            line: span.start.line(),
-            column: span.start.col() + 1,
-        });
-
-        match open.last_mut() {
-            None => root = Some(index),
-            Some(parent) => match &mut nodes[parent.node].value {
-                Value::Sequence(items) => items.push(index),
-                Value::Mapping(pairs) => match parent.key.take() {
-                    None => {
-                        if let Value::Scalar(text) = &nodes[index].value {
-                            let keys = parent.keys.as_mut().expect("mappings track keys");
-                            if !keys.insert(text.clone()) {
-                                return Err(format!(
-                                    "duplicate YAML key {text:?} at {}:{}; remove one of them, \
-                                     since a tool may read either value",
-                                    span.start.line(),
-                                    span.start.col() + 1
-                                ));
-                            }
-                        }
-                        parent.key = Some(index);
-                    }
-                    Some(key) => pairs.push((key, index)),
-                },
-                _ => unreachable!("only containers are open"),
-            },
-        }
-        if is_container {
-            if open.len() >= MAX_DEPTH {
-                return Err(format!(
-                    "the YAML file nests deeper than {MAX_DEPTH} levels; narrow the path scope"
-                ));
-            }
-            open.push(Open {
-                node: index,
-                keys: is_mapping.then(HashSet::new),
-                key: None,
-            });
-        }
+        tree.push(value, start, end, span.start.line(), span.start.col() + 1)?;
     }
     Ok(documents)
+}
+
+/// Parses a JSON file into one bounded tree, without recursion. serde_json
+/// validates the whole file first, so the scanner below only meets valid
+/// RFC 8259 JSON: no comments, trailing commas, byte order mark, single
+/// quotes, leading zeros, NaN or trailing content. Strings are decoded by
+/// serde_json too, which rejects a lone surrogate escape.
+fn parse_json(content: &str) -> Result<Vec<Document>> {
+    if let Err(err) = serde_json::from_str::<serde::de::IgnoredAny>(content) {
+        let (line, column) = char_column(content, err.line(), err.column());
+        let message = err.to_string();
+        let reason = message
+            .rsplit_once(" at line ")
+            .map_or(message.as_str(), |(reason, _)| reason);
+        return Err(format!(
+            "cannot parse as JSON near {line}:{column}: {reason}; fix the syntax or narrow the path scope"
+        ));
+    }
+
+    let bytes = content.as_bytes();
+    let mut tree = Tree::new("JSON");
+    // One-based line and Unicode scalar column of `cursor`, advanced forward
+    // only, so locating every node costs one pass over the file.
+    let (mut cursor, mut line, mut column) = (0usize, 1usize, 1usize);
+    let mut i = 0;
+    let truncated = || "unbalanced JSON input".to_string();
+    while i < bytes.len() {
+        let start = i;
+        let value = match bytes[i] {
+            b' ' | b'\t' | b'\n' | b'\r' | b',' | b':' => {
+                i += 1;
+                continue;
+            }
+            b'}' | b']' => {
+                let closed = tree.close()?;
+                tree.nodes[closed].end = i + 1;
+                i += 1;
+                continue;
+            }
+            b'{' => {
+                i += 1;
+                Value::Mapping(Vec::new())
+            }
+            b'[' => {
+                i += 1;
+                Value::Sequence(Vec::new())
+            }
+            b'"' => {
+                i += 1;
+                loop {
+                    match bytes.get(i).ok_or_else(truncated)? {
+                        b'"' => break,
+                        b'\\' => i += 2,
+                        _ => i += 1,
+                    }
+                }
+                i += 1;
+                let raw = content.get(start..i).ok_or_else(truncated)?;
+                match serde_json::from_str::<String>(raw).map_err(|err| err.to_string()) {
+                    Ok(text) => Value::Scalar(text, Type::String),
+                    Err(err) => {
+                        advance(bytes, &mut cursor, &mut line, &mut column, start);
+                        let reason = err
+                            .rsplit_once(" at line ")
+                            .map_or(err.as_str(), |(reason, _)| reason)
+                            .to_owned();
+                        // The validation pass checks every other escape, so
+                        // this is a \u escape of an unpaired UTF-16 surrogate.
+                        return Err(format!(
+                            "cannot decode the JSON string at {line}:{column}: {reason}, such as \
+                             an unpaired surrogate \\ud800; fix the escape or narrow the path scope"
+                        ));
+                    }
+                }
+            }
+            b't' => {
+                i += 4;
+                Value::Scalar("true".into(), Type::Boolean(true))
+            }
+            b'f' => {
+                i += 5;
+                Value::Scalar("false".into(), Type::Boolean(false))
+            }
+            b'n' => {
+                i += 4;
+                Value::Scalar("null".into(), Type::Null)
+            }
+            _ => {
+                while i < bytes.len()
+                    && matches!(bytes[i], b'-' | b'+' | b'.' | b'0'..=b'9' | b'e' | b'E')
+                {
+                    i += 1;
+                }
+                if i == start {
+                    return Err(truncated());
+                }
+                Value::Scalar(content[start..i].to_owned(), Type::Number)
+            }
+        };
+        advance(bytes, &mut cursor, &mut line, &mut column, start);
+        tree.push(value, start, i, line, column)?;
+    }
+    if !tree.open.is_empty() {
+        return Err(truncated());
+    }
+    Ok(tree.document().into_iter().collect())
+}
+
+/// Moves a line and column forward from `cursor` to the byte `to`.
+fn advance(bytes: &[u8], cursor: &mut usize, line: &mut usize, column: &mut usize, to: usize) {
+    for &byte in &bytes[*cursor..to] {
+        if byte == b'\n' {
+            *line += 1;
+            *column = 1;
+        } else if byte & 0xC0 != 0x80 {
+            *column += 1;
+        }
+    }
+    *cursor = to;
+}
+
+/// Converts serde_json's one-based line and byte column to a one-based line
+/// and Unicode scalar column, as every other Rulecheck position uses.
+fn char_column(content: &str, line: usize, column: usize) -> (usize, usize) {
+    let line = line.max(1);
+    let start = match line {
+        1 => 0,
+        _ => content
+            .match_indices('\n')
+            .nth(line - 2)
+            .map_or(content.len(), |(at, _)| at + 1),
+    };
+    let mut end = (start + column.saturating_sub(1)).min(content.len());
+    while !content.is_char_boundary(end) {
+        end -= 1;
+    }
+    (line, content[start..end].chars().count() + 1)
 }

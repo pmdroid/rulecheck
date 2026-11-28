@@ -105,15 +105,62 @@ export type StructureAssert =
   | { kind: "contains"; value: string };
 
 /**
+ * A JSON scalar a rule compares with. JSON keeps types: a string matches only a JSON string
+ * with that decoded text, `true` or `false` only that boolean, and `null` only null. A JSON
+ * number never equals a value and never matches a regex, because Rulecheck does not coerce it.
+ */
+export type JsonScalar = string | boolean | null;
+
+/** A `where` filter over JSON: like {@link StructureWhere}, with a typed `equals`. */
+export type JsonStructureWhere =
+  | { key: string; equals: JsonScalar; matches?: never }
+  | { key: string; matches: string; equals?: never };
+
+/** One step of a JSON structure path: like {@link StructurePathSegment}, with a typed `where`. */
+export type JsonStructurePathSegment =
+  | { key: string }
+  | { index: number }
+  | { each: "mapping" | "sequence"; where?: JsonStructureWhere };
+
+/**
+ * The assertions of {@link StructureAssert} over JSON, where `equals`, `not-equals` and
+ * `contains` take a typed {@link JsonScalar}. "matches" tests JSON strings only.
+ */
+export type JsonStructureAssert =
+  | { kind: "present" }
+  | { kind: "absent" }
+  | { kind: "equals"; value: JsonScalar }
+  | { kind: "not-equals"; value: JsonScalar }
+  | { kind: "has-key"; key: string }
+  | { kind: "has-path"; path: readonly StructureRelativeSegment[] }
+  | { kind: "matches"; pattern: string }
+  | { kind: "exact-keys"; keys: readonly string[] }
+  | { kind: "contains"; value: JsonScalar };
+
+/**
  * Reads .yml and .yaml files as YAML without executing or expanding anything. A file that
  * does not parse or has a duplicate key, and a path that reaches an alias or a `<<` merge
  * key, cannot be judged.
  */
-export interface Structure {
+export interface YamlStructure {
   format: "yaml";
   path: readonly StructurePathSegment[];
   assert: StructureAssert;
 }
+
+/**
+ * Reads .json files as strict RFC 8259 JSON: no comments, trailing commas, byte order mark or
+ * trailing content. Keys and strings compare after decoding escapes. A file that does not
+ * parse, or has a duplicate key after decoding, cannot be judged.
+ */
+export interface JsonStructure {
+  format: "json";
+  path: readonly JsonStructurePathSegment[];
+  assert: JsonStructureAssert;
+}
+
+/** A structured rule's format, path and assertion. */
+export type Structure = YamlStructure | JsonStructure;
 
 /**
  * Where a consistency scope takes its values from in each of its files.

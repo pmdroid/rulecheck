@@ -455,7 +455,7 @@ fn malformed_structures_are_rejected_by_schema_and_loader() {
         (missing, "structured rules require a structure"),
         (extra, "structured rules require a structure"),
         (no_content, "content only for text fixtures"),
-        (with("/structure/format", json!("json")), "unknown variant"),
+        (with("/structure/format", json!("toml")), "unknown variant"),
         (
             with("/structure/path/0", json!({ "key": "a", "index": 0 })),
             "exactly one of key, index or each",
