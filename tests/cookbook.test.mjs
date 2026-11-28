@@ -25,6 +25,12 @@ const recipes = {
   "regex-lookbehind": recipe({ "src/app.ts": "const n = Number.parseInt(text, 10);\n" },
     { "src/app.ts": "const n = Number.parseInt(text, 10);\nconst m = parseInt(text);\n" },
     "src/app.ts:2:10: [source/no-global-parse-int] Use Number.parseInt with an explicit radix."),
+  "all-matches": recipe({ "src/app.ts": "// TODOS are tracked in the issue tracker.\nexport const ready = true;\n" },
+    { "src/app.ts": "// TODO: π FIXME\nrun(); // TODO\n" },
+    "src/app.ts:1:4: [source/no-todo-markers] Resolve the marker or move it to the issue tracker.\n"
+    + "src/app.ts:1:12: [source/no-todo-markers] Resolve the marker or move it to the issue tracker.\n"
+    + "src/app.ts:2:11: [source/no-todo-markers] Resolve the marker or move it to the issue tracker.",
+    ["--all-matches"]),
   path: recipe({ "config/app.toml": "# normal configuration\n" },
     { "config/local.override.toml": "" },
     "config/local.override.toml:1:1: [config/no-local-overrides] Move the local override outside the tracked checkout."),
