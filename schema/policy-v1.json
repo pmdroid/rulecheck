@@ -274,14 +274,25 @@
       }
     },
     "structure": {
-      "description": "Reads .yml and .yaml files as YAML, without executing or expanding anything, and walks path in every document. present reports a document where the path selects nothing; every other assertion reports each selected node that breaks it, so a missing path reports nothing for them. has-path, matches, exact-keys and contains report a selected node of the wrong kind. Scalars compare by their text after unquoting. Duplicate keys, malformed input, aliases and << merge keys on the path cannot be judged.",
+      "description": "format yaml reads .yml and .yaml files as YAML and format json reads .json files as strict RFC 8259 JSON, without executing or expanding anything, and walks path in every document. present reports a document where the path selects nothing; every other assertion reports each selected node that breaks it, so a missing path reports nothing for them. has-path, matches, exact-keys and contains report a selected node of the wrong kind. YAML scalars compare by their text after unquoting, so YAML rule values are strings. JSON scalars keep their type: a string value matches only a JSON string with that decoded text, true or false only that boolean and null only null, and numbers never equal a value or match a regex. Duplicate keys (after decoding for JSON), malformed input, and YAML aliases and << merge keys on the path cannot be judged.",
       "type": "object",
       "required": ["format", "path", "assert"],
       "additionalProperties": false,
       "if": { "properties": { "assert": { "properties": { "kind": { "enum": ["present", "absent"] } } } } },
       "then": { "properties": { "path": { "minItems": 1 } } },
+      "oneOf": [
+        { "properties": { "format": { "const": "json" } } },
+        {
+          "description": "YAML scalars are untyped text, so assertion values and where equals are strings.",
+          "properties": {
+            "format": { "const": "yaml" },
+            "path": { "items": { "properties": { "where": { "properties": { "equals": { "type": "string" } } } } } },
+            "assert": { "properties": { "value": { "type": "string" } } }
+          }
+        }
+      ],
       "properties": {
-        "format": { "enum": ["yaml"] },
+        "format": { "enum": ["yaml", "json"] },
         "path": {
           "type": "array",
           "maxItems": 16,
@@ -305,7 +316,7 @@
               "additionalProperties": false,
               "properties": {
                 "kind": { "enum": ["equals", "not-equals", "contains"] },
-                "value": { "type": "string", "maxLength": 1024 }
+                "value": { "type": ["string", "boolean", "null"], "maxLength": 1024 }
               }
             },
             {
@@ -331,7 +342,7 @@
               }
             },
             {
-              "description": "A Rust regex tested against a selected scalar's text, validated when the policy loads.",
+              "description": "A Rust regex tested against a selected scalar's text, validated when the policy loads. A JSON number, boolean or null never matches.",
               "required": ["pattern"],
               "additionalProperties": false,
               "properties": {
@@ -359,7 +370,7 @@
       }
     },
     "structurePathSegment": {
-      "description": "key selects a mapping value by its key text, index a zero-based sequence item, each every mapping value or sequence item. where keeps only the each entries that are mappings whose key holds a scalar equal to equals or matching the matches Rust regex.",
+      "description": "key selects a mapping value by its key text, index a zero-based sequence item, each every mapping value or sequence item. where keeps only the each entries that are mappings whose key holds a scalar equal to equals (for JSON, also of the same type) or a string matching the matches Rust regex.",
       "type": "object",
       "additionalProperties": false,
       "minProperties": 1,
@@ -379,7 +390,7 @@
       "additionalProperties": false,
       "properties": {
         "key": { "type": "string", "minLength": 1, "maxLength": 1024 },
-        "equals": { "type": "string", "maxLength": 1024 },
+        "equals": { "type": ["string", "boolean", "null"], "maxLength": 1024 },
         "matches": { "type": "string", "minLength": 1, "maxLength": 1024 }
       },
       "oneOf": [{ "required": ["equals"] }, { "required": ["matches"] }]
@@ -475,7 +486,10 @@
                 "path": {
                   "type": "array",
                   "maxItems": 16,
-                  "items": { "$ref": "#/$defs/structurePathSegment" }
+                  "items": {
+                    "$ref": "#/$defs/structurePathSegment",
+                    "properties": { "where": { "properties": { "equals": { "type": "string" } } } }
+                  }
                 },
                 "take": { "enum": ["key", "value"] }
               }

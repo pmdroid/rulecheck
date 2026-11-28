@@ -24,6 +24,8 @@ import syntaxPython from '../../../examples/rules/syntax-python.rule.ts?raw';
 import structuredYaml from '../../../examples/rules/structured-yaml.rule.ts?raw';
 import structuredYamlValue from '../../../examples/rules/structured-yaml-value.rule.ts?raw';
 import structuredYamlSteps from '../../../examples/rules/structured-yaml-steps.rule.ts?raw';
+import structuredJson from '../../../examples/rules/structured-json.rule.ts?raw';
+import structuredJsonPresent from '../../../examples/rules/structured-json-present.rule.ts?raw';
 import allMatches from '../../../examples/rules/all-matches.rule.ts?raw';
 import requires from '../../../examples/rules/requires.rule.ts?raw';
 import consistencySameValues from '../../../examples/rules/consistency-same-values.rule.ts?raw';
@@ -422,4 +424,24 @@ A `where` filter keeps only some entries of an `each` segment. This rule keeps t
 
 ```text
 .github/workflows/ci.yml:4:9: [ci/checkout-credentials] Set with.persist-credentials: false on the checkout step.
+```
+
+## A typed JSON value
+
+`format: "json"` reads `.json` files as strict JSON, and JSON keeps types: `value: true` matches only the boolean `true`, so the string `"true"`, `false` and `null` are all findings. This rule requires `"private": true` in every workspace package manifest. Keys compare after decoding escapes, so `"priv\u0061te"` is the same key. A nested `private` and a `package.json` outside `packages/*/` aren't checked. The [structured JSON reference](../authoring/#structured-json-rules) lists the scalar rules and the files that cannot be judged.
+
+<Code code={structuredJson} lang="ts" title="structured-json.rule.ts" />
+
+The runner checks a clean workspace, then sets `private` to the string `"true"` and expects:
+
+```text
+packages/ui/package.json:1:34: [packages/private-true] Set "private": true, a boolean, in the package manifest.
+```
+
+`equals` reports nothing when the key is missing, so a companion rule asserts `present` on the same path. A key set to `null` is present; the first rule reports its value.
+
+<Code code={structuredJsonPresent} lang="ts" title="structured-json-present.rule.ts" />
+
+```text
+packages/api/package.json:1:1: [packages/private-declared] Add "private": true to the package manifest.
 ```

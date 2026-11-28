@@ -114,6 +114,15 @@ const recipes = {
     ".github/workflows/ci.yml": "jobs:\n  build:\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          persist-credentials: false\n      - uses: actions/cache@v4\n",
   }, { ".github/workflows/ci.yml": "jobs:\n  build:\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n      - uses: actions/cache@v4\n" },
   ".github/workflows/ci.yml:4:9: [ci/checkout-credentials] Set with.persist-credentials: false on the checkout step."),
+  "structured-json": recipe({
+    "packages/ui/package.json": "{\n  \"name\": \"@acme/ui\",\n  \"private\": true\n}\n",
+    "package.json": "{ \"private\": \"no\" }\n",
+  }, { "packages/ui/package.json": "{ \"name\": \"@acme/ui\", \"private\": \"true\" }\n" },
+  "packages/ui/package.json:1:34: [packages/private-true] Set \"private\": true, a boolean, in the package manifest."),
+  "structured-json-present": recipe({
+    "packages/ui/package.json": "{ \"name\": \"@acme/ui\", \"private\": null }\n",
+  }, { "packages/api/package.json": "{ \"name\": \"@acme/api\" }\n" },
+  "packages/api/package.json:1:1: [packages/private-declared] Add \"private\": true to the package manifest."),
   "consistency-same-values": recipe({
     "docs/flags.md": "# Flags\n\n- `beta_search`: new search.\n",
     "config/flags/a.json": "{ \"beta_search\": true }\n",

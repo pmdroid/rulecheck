@@ -339,7 +339,7 @@ structure: {
 }
 ```
 
-- `format` is `"yaml"`. Any other file in scope can't be judged, so scope structured rules to `.yml` and `.yaml` files.
+- `format` is `"yaml"` here. Any other file in scope can't be judged, so scope structured rules to `.yml` and `.yaml` files. [Structured JSON rules](#structured-json-rules) use `format: "json"` with the same paths and assertions.
 - `path` lists up to 16 segments, applied in order. `{ key: "jobs" }` selects the value of the mapping key whose text is `jobs`. `{ index: 0 }` selects a zero-based sequence item. `{ each: "mapping" }` selects every value of a mapping and `{ each: "sequence" }` every item of a sequence. A segment that doesn't fit the node, such as a missing key, an index past the end, or `key` on a scalar or a sequence, selects nothing there.
 - An `each` segment can take a `where` filter that keeps only some entries: `{ each: "sequence", where: { key: "name", equals: "Deploy" } }` keeps the steps whose `name` is `Deploy`, and `where: { key: "uses", matches: "^actions/checkout@" }` keeps the steps whose `uses` matches a Rust regex. The filter reads a direct key of the entry. An entry that isn't a mapping, lacks the key, or has a mapping or a sequence under it is left out, and so are its findings. `where` belongs only to `each` segments, and it has exactly one of `equals` or `matches`.
 - `assert` is one of:
@@ -361,7 +361,7 @@ Matching follows these rules:
 
 - **Missing paths.** Only `present` reports a missing path. Every other assertion reports nothing when the path selects nothing, including a path whose `where` filter keeps no entry, so pair them with a `present` rule when the key is required.
 - **Multiple documents.** Each document of a `---`-separated file is checked on its own, and findings from every document are reported.
-- **Scalars.** Keys, values, `where` filters and `matches` patterns compare by the text after unquoting. Comments are never part of a value. Quoting style and tags are ignored and no type resolution happens, so `true`, `"true"` and `!!str true` all have the text `true`, and `on` stays the key `on`. A key that is itself a mapping or a sequence never matches a `key` segment.
+- **Scalars.** Keys, values, `where` filters and `matches` patterns compare by the text after unquoting. Comments are never part of a value. Quoting style and tags are ignored and no type resolution happens, so `true`, `"true"` and `!!str true` all have the text `true`, and `on` stays the key `on`. A key that is itself a mapping or a sequence never matches a `key` segment. A YAML rule's `value` and `where` `equals` are strings: `true` or `null` there is rejected when the policy loads, so write `"true"`.
 - **Locations.** A finding has a one-based line and Unicode scalar column and the byte range of the node it points at, quotes included. Findings in a file come in ascending byte order, and each failing node is one finding, so `check --all-matches` and baselines count them and fixtures can use `expectAll`.
 
 A file in scope that Rulecheck can't judge makes `check` exit 2 and name the rule, file and position, in the working tree and with `--commit` alike, and `test` reports such a fixture as one that cannot be judged. That happens when:
@@ -373,7 +373,42 @@ A file in scope that Rulecheck can't judge makes `check` exit 2 and name the rul
 
 Files are read up to 1 MiB and count toward `--text-budget`. Parsing is a single pass over the parser's events, without recursion, and each path segment visits each selected node once. Rulecheck pins saphyr-parser 0.4.1 exactly, because a parser update can change how a file reads.
 
-Rulecheck releases from before structured rules reject a policy that uses `kind: "structured"` (exit 2), and releases from before `where`, `has-path`, `matches`, `exact-keys` and `contains` reject a policy that uses them. Update every evaluator that checks the repository, including the trusted base tools in CI, before you add one. JSON, TOML and HCL formats are not available yet.
+Rulecheck releases from before structured rules reject a policy that uses `kind: "structured"` (exit 2), and releases from before `where`, `has-path`, `matches`, `exact-keys` and `contains` reject a policy that uses them. Update every evaluator that checks the repository, including the trusted base tools in CI, before you add one. TOML and HCL formats are not available yet.
+
+## Structured JSON rules
+
+`format: "json"` reads each `.json` file in scope as one strict JSON value (RFC 8259) and applies the same `path` segments and assertions as [YAML](#structured-yaml-rules): `key` selects an object member, `index` an array item, and `each: "mapping"` or `each: "sequence"` every member value or item. Findings, `--all-matches`, baselines and fixtures work the same way. The cookbook has a tested recipe for [a typed JSON value](../cookbook/#a-typed-json-value).
+
+```ts
+structure: {
+  format: "json",
+  path: [{ key: "private" }],
+  assert: { kind: "equals", value: true },
+}
+```
+
+Unlike YAML, JSON scalars keep their type, so a rule compares type and value together:
+
+- A string `value` (or `where` `equals`) matches only a JSON string with that text after decoding escapes, so `"true"` doesn't match `true`, and `""` doesn't match `null`.
+- `value: true` or `value: false` matches only that boolean, and `value: null` only `null`. These values are available only with `format: "json"`.
+- A number never equals a `value` and never matches a regex. Rulecheck doesn't coerce numbers, so a rule can't compare them yet.
+- `matches` and `where` `matches` test strings only: a number, boolean or `null` doesn't match, so `matches` reports it.
+- Object keys are always strings and compare after decoding, so `"a\u0062"` is the key `ab`. `<<` is an ordinary key, and JSON has no aliases.
+- **Missing and `null` differ.** A member set to `null` is present: `present` passes, `absent` reports it, and `equals` reports it unless the value is `null`. A missing member is reported only by `present`, so a rule that requires a member with a given value pairs `present` with `equals`, as the cookbook recipe does.
+
+Locations follow the YAML rules: a one-based line, a Unicode scalar column and the byte range of the node, so a string's range includes its quotes and an object's or array's range runs from its opening to its closing bracket. A `present` finding for a missing member points at the object that lacks it.
+
+A file in scope that Rulecheck can't judge makes `check` exit 2 and name the rule, file and position, in the working tree and with `--commit` alike, when:
+
+- the file isn't strict JSON: comments (JSONC), trailing commas, single quotes, unquoted keys, leading zeros, `NaN`, a byte order mark, an empty file, or anything after the first value. The message gives serde_json's reason and the line and column near the error;
+- a string has an escape for an unpaired UTF-16 surrogate, such as `"\ud800"`, which has no Unicode text;
+- any object has a duplicate key after decoding escapes, so `{"ab": 1, "a\u0062": 2}` is a duplicate;
+- the file nests deeper than 128 levels or has more than 200,000 values;
+- the file's name doesn't end in `.json`. A `.jsonc` file, or a `.JSON` file (paths are case-sensitive), can't be judged, so scope JSON rules to `.json` files.
+
+Files are read up to 1 MiB and count toward `--text-budget`. serde_json 1 validates the whole file first and decodes every string; Rulecheck then makes one forward pass over the valid text to record each value's position, without recursion. JSON Schema, numeric comparison and consistency extracts from JSON are not available yet.
+
+Releases from before JSON support reject a policy with `format: "json"` (exit 2), so update every evaluator that checks the repository, including the trusted base tools in CI, before you add one.
 
 ## Type-check rules in your repository
 
