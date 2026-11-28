@@ -596,7 +596,7 @@ fn schema_sdk_and_evaluator_accept_the_same_rule_fields() {
         "pattern: { kind: \"literal\" | \"regex\"; value: string };",
         "requires?: { kind: \"literal\" | \"regex\"; value: string };",
         "ignoreInside?: IgnoreInside;",
-        "language: \"typescript\" | \"bash\";\n  contexts: readonly (\"comment\" | \"string\")[];",
+        "language: \"typescript\" | \"bash\" | \"go\" | \"python\";\n  contexts: readonly (\"comment\" | \"string\")[];",
         "matches?: \"all\";",
         "fixtures: readonly TextFixture[];",
         "path: string; expect: Location | null",

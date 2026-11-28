@@ -427,16 +427,24 @@ enum ContextLanguage {
     /// Bash scripts. Only constructs whose reading by the pinned grammar is
     /// known to agree with bash are classified; see `bash_ranges`.
     Bash,
+    /// Go source; see `go_ranges`.
+    Go,
+    /// Python source; see `python_ranges` and `python_source`.
+    Python,
 }
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 enum ContextName {
-    /// TypeScript `//` and `/* */` comments; shell `#` comments.
+    /// TypeScript `//` and `/* */` comments; shell and Python `#` comments;
+    /// Go `//` and `/* */` comments other than directives such as `//go:`.
     Comment,
     /// Quoted strings, and the literal parts of template strings. A `${...}`
     /// substitution is code, not string. In shell, `'...'`, `$'...'` and the
-    /// literal parts of `"..."`; expansions and `$(...)` inside are code.
+    /// literal parts of `"..."`; expansions and `$(...)` inside are code. In
+    /// Go, interpreted, raw and rune literals, struct tags included. In
+    /// Python, every string literal, docstrings included, but only the
+    /// literal parts of an f-string or t-string: `{...}` is code.
     String,
 }
 
@@ -467,6 +475,8 @@ impl ContextLanguage {
         match self {
             Self::Typescript => dialects(LanguageName::Typescript),
             Self::Bash => vec![("Bash", tree_sitter_bash::LANGUAGE.into(), &[".sh", ".bash"])],
+            Self::Go => dialects(LanguageName::Go),
+            Self::Python => dialects(LanguageName::Python),
         }
     }
 
@@ -474,6 +484,8 @@ impl ContextLanguage {
         match self {
             Self::Typescript => ("typescript", LanguageName::Typescript.describe().2),
             Self::Bash => ("bash", ".sh and .bash"),
+            Self::Go => ("go", LanguageName::Go.describe().2),
+            Self::Python => ("python", LanguageName::Python.describe().2),
         }
     }
 }
@@ -497,13 +509,17 @@ impl ContextFilter {
                 )
             })?;
         let unclassified = |err: String| format!("ignoreInside cannot classify the match: {err}");
-        if let ContextLanguage::Bash = self.language {
-            bash_blanks(content).map_err(unclassified)?;
+        match self.language {
+            ContextLanguage::Bash => bash_blanks(content).map_err(unclassified)?,
+            ContextLanguage::Python => python_source(content).map_err(unclassified)?,
+            ContextLanguage::Typescript | ContextLanguage::Go => {}
         }
         let tree = trees.parse(name, &grammar, content).map_err(unclassified)?;
         let mut ranges = match self.language {
             ContextLanguage::Typescript => self.typescript_ranges(tree),
             ContextLanguage::Bash => self.bash_ranges(tree, content).map_err(unclassified)?,
+            ContextLanguage::Go => self.go_ranges(tree, content).map_err(unclassified)?,
+            ContextLanguage::Python => self.python_ranges(tree),
         };
         ranges.sort();
         Ok(ranges)
@@ -613,6 +629,189 @@ impl ContextFilter {
         }
         Ok(ranges)
     }
+
+    /// The contexts of a Go file. Comments are `//` and `/* */` comments,
+    /// except directives, which instruct the toolchain and so are never
+    /// skipped: see `go_directive`. Strings are interpreted `"..."`, raw
+    /// `` `...` `` and rune `'x'` literals; a struct tag is a raw or
+    /// interpreted literal, so it is a string. Go has no interpolation.
+    ///
+    /// The comment right before `import "C"` is a cgo preamble, which cgo
+    /// compiles as C. Reading C is out of scope, so a file that imports "C"
+    /// cannot be classified when comments are ignored.
+    fn go_ranges(&self, tree: &Tree, content: &str) -> Result<Vec<Span>> {
+        let mut ranges = Vec::new();
+        let mut cursor = tree.root_node().walk();
+        'walk: loop {
+            let node = cursor.node();
+            let mut descend = true;
+            if node.is_named() {
+                match node.kind() {
+                    "comment" => {
+                        if self.comments && !go_directive(&content[node.byte_range()]) {
+                            ranges.push(span(node));
+                        }
+                        descend = false;
+                    }
+                    "interpreted_string_literal" | "raw_string_literal" | "rune_literal" => {
+                        if self.strings {
+                            ranges.push(span(node));
+                        }
+                        descend = false;
+                    }
+                    "import_spec" if self.comments => {
+                        let path = node
+                            .child_by_field_name("path")
+                            .map(|path| &content[path.byte_range()]);
+                        if matches!(path, Some("\"C\"" | "`C`")) {
+                            return Err(format!(
+                                "Go file imports \"C\" near {}, and cgo compiles the comment before it as C; narrow the path scope",
+                                position(node)
+                            ));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if descend && cursor.goto_first_child() {
+                continue;
+            }
+            loop {
+                if cursor.goto_next_sibling() {
+                    continue 'walk;
+                }
+                if !cursor.goto_parent() {
+                    break 'walk;
+                }
+            }
+        }
+        Ok(ranges)
+    }
+
+    /// The contexts of a Python file. Comments are `#` comments. Strings are
+    /// every string literal, with any prefix (`b`, `r`, `u`, `rb`, ...) and
+    /// triple-quoted ones, so a docstring is a string. An f-string or
+    /// t-string is carved: its `{...}` interpolations, format specs and
+    /// conversions included, are code, and the walk descends into them, so
+    /// a string or comment nested in one is classified on its own.
+    fn python_ranges(&self, tree: &Tree) -> Vec<Span> {
+        let mut ranges = Vec::new();
+        let mut cursor = tree.root_node().walk();
+        'walk: loop {
+            let node = cursor.node();
+            let mut descend = true;
+            if node.is_named() {
+                match node.kind() {
+                    "comment" => {
+                        if self.comments {
+                            ranges.push(span(node));
+                        }
+                        descend = false;
+                    }
+                    "string" if self.strings => {
+                        carve(node, &mut ranges, |child| child.kind() == "interpolation");
+                    }
+                    _ => {}
+                }
+            }
+            if descend && cursor.goto_first_child() {
+                continue;
+            }
+            loop {
+                if cursor.goto_next_sibling() {
+                    continue 'walk;
+                }
+                if !cursor.goto_parent() {
+                    break 'walk;
+                }
+            }
+        }
+        ranges
+    }
+}
+
+/// Whether a Go comment is a directive: a build constraint (`//go:build`,
+/// `// +build`), a line directive (`//line `, `/*line `), a cgo or gccgo
+/// directive (`//export `, `//extern `), or any `//name:arg` comment with
+/// no space after `//`, as go/ast defines it (`//go:generate`,
+/// `//go:linkname`, `//go:embed`, `//nolint:...`).
+fn go_directive(comment: &str) -> bool {
+    if comment.starts_with("/*line ") || comment.starts_with("// +build") {
+        return true;
+    }
+    let Some(text) = comment.strip_prefix("//") else {
+        return false;
+    };
+    if ["line ", "extern ", "export "]
+        .iter()
+        .any(|prefix| text.starts_with(prefix))
+    {
+        return true;
+    }
+    let bytes = text.as_bytes();
+    let lower = |byte: &u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+    match text.find(':') {
+        Some(colon) if colon > 0 && colon + 1 < bytes.len() => {
+            bytes[..colon].iter().all(lower) && lower(&bytes[colon + 1])
+        }
+        _ => false,
+    }
+}
+
+/// Python source the pinned grammar reads differently from Python cannot be
+/// classified:
+///
+/// - a carriage return not followed by a newline, which Python reads as a
+///   line end but the grammar keeps inside a `#` comment, so `# x\rrun()`
+///   runs `run()`;
+/// - a PEP 263 coding declaration for an encoding other than UTF-8, which
+///   makes Python decode the bytes differently (UTF-7 turns `+AAo-` into a
+///   newline, so text in a comment can become code).
+fn python_source(content: &str) -> Result<()> {
+    let bytes = content.as_bytes();
+    if let Some(at) =
+        (0..bytes.len()).find(|&at| bytes[at] == b'\r' && bytes.get(at + 1) != Some(&b'\n'))
+    {
+        let (line, column) = line_column(content, at);
+        return Err(format!(
+            "Python reads a carriage return without a newline as a line end near {line}:{column}; convert the file to LF or CRLF line ends or narrow the path scope"
+        ));
+    }
+    for (index, line) in content.split('\n').take(2).enumerate() {
+        if let Some(encoding) = coding(line) {
+            let name = encoding.to_ascii_lowercase().replace('_', "-");
+            if !(name == "utf-8" || name == "utf8" || name.starts_with("utf-8-")) {
+                return Err(format!(
+                    "Python decodes this file as {encoding}, declared near {}:1, not as UTF-8; remove the coding declaration or narrow the path scope",
+                    index + 1
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The encoding a PEP 263 coding line declares:
+/// `^[ \t\f]*#.*?coding[:=][ \t]*([-\w.]+)`.
+fn coding(line: &str) -> Option<&str> {
+    let comment = line
+        .trim_start_matches([' ', '\t', '\u{c}'])
+        .strip_prefix('#')?;
+    let at = comment
+        .match_indices("coding")
+        .map(|(at, _)| at + "coding".len())
+        .find(|&at| matches!(comment.as_bytes().get(at), Some(b':' | b'=')))?;
+    let rest = comment[at + 1..].trim_start_matches([' ', '\t']);
+    let end = rest
+        .find(|c: char| !(c.is_alphanumeric() || matches!(c, '-' | '_' | '.')))
+        .unwrap_or(rest.len());
+    (end > 0).then(|| &rest[..end])
+}
+
+fn line_column(content: &str, at: usize) -> (usize, usize) {
+    let line = content[..at].bytes().filter(|byte| *byte == b'\n').count() + 1;
+    let column = at - content[..at].rfind('\n').map_or(0, |newline| newline + 1) + 1;
+    (line, column)
 }
 
 fn span(node: Node) -> Span {
@@ -653,8 +852,7 @@ fn bash_blanks(content: &str) -> Result<()> {
     match content.find(['\r', '\u{b}', '\u{c}']) {
         None => Ok(()),
         Some(at) => {
-            let line = content[..at].bytes().filter(|byte| *byte == b'\n').count() + 1;
-            let column = at - content[..at].rfind('\n').map_or(0, |newline| newline + 1) + 1;
+            let (line, column) = line_column(content, at);
             Err(format!(
                 "bash reads a carriage return, vertical tab or form feed as part of a word near {line}:{column}; remove it or narrow the path scope"
             ))

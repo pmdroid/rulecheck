@@ -48,13 +48,19 @@ export interface SkipIfContent {
  * covers line and block comments, and "string" covers quoted strings and the literal parts of
  * template strings, not their `${...}` substitutions. "bash" parses .sh and .bash files:
  * "comment" covers `#` comments, and "string" covers `'...'`, `$'...'` and the literal parts of
- * `"..."`, not the expansions or `$(...)` inside. Heredoc bodies are never skipped. Each match is
- * judged on its own, so a skipped one never hides a later match. When the pattern matches in a
- * file the grammar does not cover or cannot parse, or a Bash file with a construct the grammar
- * reads differently from bash, the match cannot be classified and the check exits 2.
+ * `"..."`, not the expansions or `$(...)` inside. Heredoc bodies are never skipped. "go" parses
+ * .go files: "comment" covers `//` and `/* */` comments except directives (`//go:build`,
+ * `//go:generate`, `// +build`, `//line`, `//export`, any `//name:arg`), which are reported, and
+ * "string" covers interpreted, raw and rune literals, struct tags included. "python" parses .py
+ * and .pyi files: "comment" covers `#` comments, and "string" covers every string literal,
+ * bytes, raw, triple-quoted and docstrings included, but only the literal parts of f-strings and
+ * t-strings: their `{...}` interpolations are code. Each match is judged on its own, so a skipped
+ * one never hides a later match. When the pattern matches in a file the grammar does not cover
+ * or cannot parse, or one with a construct the grammar reads differently from the language (see
+ * the authoring guide), the match cannot be classified and the check exits 2.
  */
 export interface IgnoreInside {
-  language: "typescript" | "bash";
+  language: "typescript" | "bash" | "go" | "python";
   contexts: readonly ("comment" | "string")[];
 }
 
