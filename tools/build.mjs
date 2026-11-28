@@ -242,6 +242,39 @@ function checkShape(rule, fail, setNames) {
     }
   }
 
+  // The segments of a structure path, shared by structured rules and YAML extracts.
+  function pathSegments(path, name) {
+    for (const [index, segment] of path.entries()) {
+      const label = `${name} ${index + 1}`;
+      const steps = isObject(segment) ? Object.keys(segment).filter((key) => key !== "where") : [];
+      if (steps.length !== 1) {
+        fail(path, index, `${label} must be an object with exactly one of key, index or each`,
+          'Write { key: "jobs" }, { index: 0 } or { each: "mapping" }.');
+      }
+      fields(segment, label, ["key", "index", "each", "where"], []);
+      expect(segment, "key", label, (value) => typeof value === "string", "a string");
+      expect(segment, "index", label, (value) => Number.isInteger(value) && value >= 0, "a zero-based integer");
+      expect(segment, "each", label, (value) => ["mapping", "sequence"].includes(value), '"mapping" or "sequence"');
+      if (Object.hasOwn(segment, "where")) {
+        if (!Object.hasOwn(segment, "each")) {
+          fail(segment, "where", `${label} where belongs to an each segment`,
+            'Write { each: "sequence", where: { key: "name", equals: "..." } }.');
+        }
+        expect(segment, "where", label, isObject, "an object");
+        const filter = segment.where;
+        const test = Object.keys(filter).filter((key) => key === "equals" || key === "matches");
+        fields(filter, `the ${label} where`, ["key", "equals", "matches"], ["key"]);
+        if (test.length !== 1) {
+          fail(segment, "where", `${label} where must have exactly one of equals or matches`,
+            'Write { key: "name", equals: "..." } or { key: "name", matches: "^..." }.');
+        }
+        for (const key of ["key", "equals", "matches"]) {
+          expect(filter, key, `${label} where`, (value) => typeof value === "string", "a string");
+        }
+      }
+    }
+  }
+
   if (!isObject(rule)) fail(undefined, undefined, "The rule must be an object", "Pass an object literal to defineRule.");
   fields(rule, "the rule", ["id", "kind", "paths", "exclude", "excludeSets", "skipIfContent", "anchors", "remediation", "message", "pattern",
     "requires", "ignoreInside", "selector", "structure", "consistency", "provenance", "tags", "fixtures"], ["id", "kind", "paths", "remediation", "fixtures"]);
@@ -312,8 +345,8 @@ function checkShape(rule, fail, setNames) {
   if (consistency) {
     expect(rule, "consistency", "rule", isObject, "an object { form, ... }");
     const block = rule.consistency;
-    expect(block, "form", "consistency", (value) => ["same-values", "path-exists"].includes(value),
-      '"same-values" or "path-exists"');
+    expect(block, "form", "consistency", (value) => ["same-values", "subset", "path-exists"].includes(value),
+      '"same-values", "subset" or "path-exists"');
     const pathExists = block.form === "path-exists";
     const scopes = pathExists ? ["source"] : ["left", "right"];
     fields(block, "the consistency block", ["form", ...scopes, ...(pathExists ? ["base"] : [])],
@@ -327,7 +360,19 @@ function checkShape(rule, fail, setNames) {
       expect(scope, "name", label, (value) => typeof value === "string", "a string");
       expect(scope, "paths", label, isStrings, "an array of glob strings");
       expect(scope, "exclude", label, isStrings, "an array of glob strings");
-      expect(scope, "extract", label, (value) => typeof value === "string", "a regex string");
+      expect(scope, "extract", label, (value) => typeof value === "string" || isObject(value),
+        'a regex string, or an object { from: "path", pattern } or { from: "yaml", path, take }');
+      if (isObject(scope.extract)) {
+        const extract = scope.extract;
+        const extractLabel = `${label} extract`;
+        expect(extract, "from", extractLabel, (value) => ["path", "yaml"].includes(value), '"path" or "yaml"');
+        const keys = extract.from === "path" ? ["from", "pattern"] : ["from", "path", "take"];
+        fields(extract, `the ${extractLabel}`, keys, keys);
+        expect(extract, "pattern", extractLabel, (value) => typeof value === "string", "a regex string");
+        expect(extract, "take", extractLabel, (value) => ["key", "value"].includes(value), '"key" or "value"');
+        expect(extract, "path", extractLabel, (value) => Array.isArray(value), "an array of path segments");
+        if (Array.isArray(extract.path)) pathSegments(extract.path, `${extractLabel} path`);
+      }
     }
   }
   if (rule.kind === "text" && !Object.hasOwn(rule, "pattern")) {
@@ -350,35 +395,7 @@ function checkShape(rule, fail, setNames) {
     fields(structure, "the structure", ["format", "path", "assert"], ["format", "path", "assert"]);
     expect(structure, "format", "structure", (value) => value === "yaml", '"yaml"');
     expect(structure, "path", "structure", (value) => Array.isArray(value), "an array of path segments");
-    for (const [index, segment] of structure.path.entries()) {
-      const label = `structure path ${index + 1}`;
-      const steps = isObject(segment) ? Object.keys(segment).filter((key) => key !== "where") : [];
-      if (steps.length !== 1) {
-        fail(structure.path, index, `${label} must be an object with exactly one of key, index or each`,
-          'Write { key: "jobs" }, { index: 0 } or { each: "mapping" }.');
-      }
-      fields(segment, label, ["key", "index", "each", "where"], []);
-      expect(segment, "key", label, (value) => typeof value === "string", "a string");
-      expect(segment, "index", label, (value) => Number.isInteger(value) && value >= 0, "a zero-based integer");
-      expect(segment, "each", label, (value) => ["mapping", "sequence"].includes(value), '"mapping" or "sequence"');
-      if (Object.hasOwn(segment, "where")) {
-        if (!Object.hasOwn(segment, "each")) {
-          fail(segment, "where", `${label} where belongs to an each segment`,
-            'Write { each: "sequence", where: { key: "name", equals: "..." } }.');
-        }
-        expect(segment, "where", label, isObject, "an object");
-        const filter = segment.where;
-        const test = Object.keys(filter).filter((key) => key === "equals" || key === "matches");
-        fields(filter, `the ${label} where`, ["key", "equals", "matches"], ["key"]);
-        if (test.length !== 1) {
-          fail(segment, "where", `${label} where must have exactly one of equals or matches`,
-            'Write { key: "name", equals: "..." } or { key: "name", matches: "^..." }.');
-        }
-        for (const key of ["key", "equals", "matches"]) {
-          expect(filter, key, `${label} where`, (value) => typeof value === "string", "a string");
-        }
-      }
-    }
+    pathSegments(structure.path, "structure path");
     expect(structure, "assert", "structure", isObject, "an assertion object");
     const assert = structure.assert;
     const kinds = {

@@ -463,3 +463,365 @@ violations at docs/flags.md:2:4. Keep docs and config in step. Update the rule o
         "{stdout}"
     );
 }
+
+/// Every feature definition must have a key under `features` in the
+/// inventory; extra inventory keys are allowed.
+fn features() -> Value {
+    json!({
+        "id": "features/listed-in-inventory",
+        "kind": "consistency",
+        "paths": ["features/**", "config/features.yml"],
+        "consistency": {
+            "form": "subset",
+            "left": {
+                "name": "defined",
+                "paths": ["features/*/*.yml"],
+                "extract": { "from": "path", "pattern": "^features/([^/]+)/[a-z]+\\.yml$" }
+            },
+            "right": {
+                "name": "inventory",
+                "paths": ["config/features.yml"],
+                "extract": { "from": "yaml", "path": [{ "key": "features" }, { "each": "mapping" }], "take": "key" }
+            }
+        },
+        "remediation": "List the feature in config/features.yml.",
+        "fixtures": [
+            {
+                "files": [
+                    { "path": "features/a/definition.yml" },
+                    { "path": "config/features.yml", "content": "features:\n  a: {}\n  extra: {}\n" }
+                ],
+                "expectFindings": []
+            },
+            {
+                "files": [
+                    { "path": "features/a/definition.yml" },
+                    { "path": "config/features.yml", "content": "features: {}\n" }
+                ],
+                "expectFindings": [{ "path": "features/a/definition.yml", "line": 1, "column": 1 }]
+            }
+        ]
+    })
+}
+
+const MISSING_B: &str = "features/b/definition.yml:1:1: [features/listed-in-inventory] \"b\" is in defined but not in inventory. List the feature in config/features.yml.\n";
+
+#[test]
+fn subset_rules_and_extracts_match_the_schema_and_pass_strict_fixtures() {
+    let schema: Value = serde_json::from_str(include_str!("../schema/policy-v1.json")).unwrap();
+    let mut by_value = features();
+    by_value["consistency"]["right"]["extract"] = json!({
+        "from": "yaml",
+        "path": [{ "key": "features" }, { "each": "sequence" }, { "key": "name" }],
+        "take": "value"
+    });
+    by_value["fixtures"] = json!([{
+        "files": [
+            { "path": "features/a/definition.yml" },
+            { "path": "config/features.yml", "content": "features:\n  - name: a\n" }
+        ],
+        "expectFindings": []
+    }, {
+        "files": [
+            { "path": "features/a/definition.yml" },
+            { "path": "config/features.yml", "content": "features:\n  - name: b\n" }
+        ],
+        "expectFindings": [{ "path": "features/a/definition.yml", "line": 1, "column": 1 }]
+    }]);
+    // same-values and path-exists take the new extracts too.
+    let mut same = features();
+    same["consistency"]["form"] = json!("same-values");
+    same["fixtures"] = json!([{
+        "files": [
+            { "path": "features/a/definition.yml" },
+            { "path": "config/features.yml", "content": "features:\n  a: {}\n" }
+        ],
+        "expectFindings": []
+    }]);
+    for rule in [features(), by_value, same] {
+        let bytes = policy(rule);
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(common::violations(&schema, &value), Vec::<String>::new());
+        let root = Path::new(ROOT);
+        assert_eq!(run(cli(&["validate"], &bytes, root), 0).0, "");
+        let fixtures = value["rules"][0]["fixtures"].as_array().unwrap().len();
+        assert_eq!(
+            run(cli(&["test"], &bytes, root), 0).0,
+            format!("{fixtures} fixtures passed\n")
+        );
+    }
+    let stdout = run(
+        cli(
+            &["test", "--strict-fixtures"],
+            &policy(features()),
+            Path::new(ROOT),
+        ),
+        0,
+    )
+    .0;
+    assert!(stdout.contains("2 fixtures passed"), "{stdout}");
+}
+
+#[test]
+fn invalid_extracts_are_refused_by_schema_and_loader() {
+    let schema: Value = serde_json::from_str(include_str!("../schema/policy-v1.json")).unwrap();
+    let root = Path::new(ROOT);
+    let cases: Vec<(&str, Value, &str)> = vec![
+        (
+            "left",
+            json!({ "from": "path", "pattern": "^features/[^/]+/definition\\.yml$" }),
+            "exactly one capture group",
+        ),
+        (
+            "left",
+            json!({ "from": "path", "pattern": "(" }),
+            "invalid extract path pattern regex",
+        ),
+        ("left", json!({ "from": "path" }), "missing field `pattern`"),
+        (
+            "left",
+            json!({ "from": "path", "pattern": "^(.*)$", "take": "key" }),
+            "unknown field `take`",
+        ),
+        (
+            "left",
+            json!({ "from": "json", "pattern": "^(.*)$" }),
+            "unknown variant `json`",
+        ),
+        (
+            "left",
+            json!(["^(.*)$"]),
+            "extract must be a regex string, or an object",
+        ),
+        (
+            "right",
+            json!({ "from": "yaml", "path": [{ "key": "features" }, { "index": 0 }], "take": "key" }),
+            "needs a path that ends in a key or an each: \"mapping\" segment",
+        ),
+        (
+            "right",
+            json!({ "from": "yaml", "path": [], "take": "key" }),
+            "needs a path that ends in a key",
+        ),
+        (
+            "right",
+            json!({ "from": "yaml", "path": [{ "key": "features" }], "take": "keys" }),
+            "unknown variant `keys`",
+        ),
+        (
+            "right",
+            json!({ "from": "yaml", "path": [{ "each": "sequence", "where": { "key": "name", "matches": "(" } }], "take": "value" }),
+            "not a valid Rust regex",
+        ),
+    ];
+    for (side, extract, message) in cases {
+        let mut rule = features();
+        rule["consistency"][side]["extract"] = extract.clone();
+        let bytes = policy(rule);
+        let stderr = run(cli(&["validate"], &bytes, root), 2).1;
+        assert!(stderr.contains(message), "{extract}: {stderr}");
+        // Shapes the schema can see are refused there too; regex and segment
+        // semantics are checked by the loader alone.
+        let value: Value = serde_json::from_slice(&bytes).unwrap();
+        let shape = !message.contains("capture group")
+            && !message.contains("regex")
+            && !message.contains("needs a path");
+        if shape {
+            assert_ne!(
+                common::violations(&schema, &value),
+                Vec::<String>::new(),
+                "{extract}"
+            );
+        }
+    }
+}
+
+#[test]
+fn every_left_value_needs_a_right_value_and_extra_right_values_pass() {
+    let repo = repo(&[
+        ("features/a/definition.yml", "owner: a-team\n"),
+        // Two files of one feature give one value, reported at the first by path.
+        ("features/b/definition.yml", "owner: b-team\n"),
+        ("features/b/notes.yml", "draft: true\n"),
+        ("features/c/definition.yml", "owner: c-team\n"),
+        (
+            "config/features.yml",
+            "# inventory\nfeatures:\n  a: {}\n  c:\n    owner: c-team\n  retired: {}\n",
+        ),
+        // Outside the rule's paths: never part of the inventory.
+        ("docs/features/z/definition.yml", ""),
+    ]);
+    let (stdout, stderr, findings) = both_modes(repo.path(), &policy(features()), 1);
+    assert_eq!(stdout, MISSING_B);
+    assert_eq!(stderr, "");
+    assert_eq!(
+        findings[0]["message"],
+        json!("\"b\" is in defined but not in inventory.")
+    );
+    assert_eq!(findings[0]["byteStart"], json!(0));
+    assert_eq!(findings[0]["byteEnd"], json!(0));
+
+    // Listing b clears it; the extra key still passes.
+    write(
+        repo.path(),
+        "config/features.yml",
+        "features:\n  a: {}\n  b: {}\n  c: {}\n  retired: {}\n",
+    );
+    let (stdout, ..) = both_modes(repo.path(), &policy(features()), 0);
+    assert_eq!(stdout, "");
+
+    // The definition files are never read: their content does not matter,
+    // even when it is not valid YAML.
+    write(repo.path(), "features/a/definition.yml", "a: [\n");
+    both_modes(repo.path(), &policy(features()), 0);
+}
+
+#[test]
+fn yaml_values_are_deduplicated_and_reported_at_their_node() {
+    // The inventory is the left side here: each listed name needs a definition.
+    let mut rule = features();
+    let inventory = rule["consistency"]["right"].take();
+    rule["consistency"]["right"] = rule["consistency"]["left"].take();
+    rule["consistency"]["left"] = inventory;
+    rule["consistency"]["left"]["extract"] = json!({
+        "from": "yaml",
+        "path": [{ "key": "features" }, { "each": "sequence", "where": { "key": "enabled", "equals": "true" } }, { "key": "name" }],
+        "take": "value"
+    });
+    rule.as_object_mut().unwrap().remove("fixtures");
+    rule["fixtures"] = json!([{
+        "files": [
+            { "path": "features/a/definition.yml" },
+            { "path": "config/features.yml", "content": "features:\n  - { name: a, enabled: true }\n" }
+        ],
+        "expectFindings": []
+    }]);
+    let repo = repo(&[
+        ("features/a/definition.yml", ""),
+        (
+            "config/features.yml",
+            "features:\n  - name: a\n    enabled: true\n  - name: \"ghost\"\n    enabled: true\n  - name: ghost\n    enabled: true\n  - name: off\n    enabled: false\n",
+        ),
+    ]);
+    let (stdout, _, findings) = both_modes(repo.path(), &policy(rule), 1);
+    assert_eq!(
+        stdout,
+        "config/features.yml:4:11: [features/listed-in-inventory] \"ghost\" is in inventory but not in defined. List the feature in config/features.yml.\n"
+    );
+    // The span is the quoted scalar node.
+    let start = findings[0]["byteStart"].as_u64().unwrap() as usize;
+    let end = findings[0]["byteEnd"].as_u64().unwrap() as usize;
+    let content = fs::read_to_string(repo.path().join("config/features.yml")).unwrap();
+    assert_eq!(&content[start..end], "\"ghost\"");
+}
+
+#[test]
+fn an_empty_subset_scope_cannot_be_judged_in_either_mode() {
+    let repo = repo(&[("config/features.yml", "features:\n  a: {}\n")]);
+    let (stdout, stderr, _) = both_modes(repo.path(), &policy(features()), 2);
+    assert_eq!(stdout, "");
+    assert!(
+        stderr.starts_with("[features/listed-in-inventory] empty consistency scope \"defined\""),
+        "{stderr}"
+    );
+    let repo = self::repo(&[("features/a/definition.yml", "")]);
+    let (stdout, stderr, _) = both_modes(repo.path(), &policy(features()), 2);
+    assert_eq!(stdout, "");
+    assert!(
+        stderr.starts_with("[features/listed-in-inventory] empty consistency scope \"inventory\""),
+        "{stderr}"
+    );
+    // An inventory whose path selects nothing is judged and holds no values,
+    // so every defined feature is missing from it.
+    write(repo.path(), "config/features.yml", "other: {}\n");
+    let (stdout, ..) = both_modes(repo.path(), &policy(features()), 1);
+    assert_eq!(
+        stdout,
+        "features/a/definition.yml:1:1: [features/listed-in-inventory] \"a\" is in defined but not in inventory. List the feature in config/features.yml.\n"
+    );
+}
+
+#[test]
+fn malformed_or_unextractable_inputs_cannot_be_judged_in_either_mode() {
+    let cases: Vec<(&str, &str, &str)> = vec![
+        (
+            "config/features.yml",
+            "features:\n  a: [\n",
+            "config/features.yml: scope \"inventory\": cannot parse as YAML near",
+        ),
+        (
+            "config/features.yml",
+            "features:\n  a: {}\n  a: {}\n",
+            "duplicate YAML key \"a\" at 3:3",
+        ),
+        (
+            "config/features.yml",
+            "base: &b {}\nfeatures:\n  a: *b\n  <<: {}\n",
+            "<< merge key",
+        ),
+        // A path pattern that does not match a file of its scope.
+        (
+            "features/a/Definition.yml",
+            "",
+            "features/a/Definition.yml: is in scope \"defined\" but its extract path pattern does not match it",
+        ),
+    ];
+    for (path, content, message) in cases {
+        let repo = repo(&[
+            ("features/a/definition.yml", ""),
+            ("config/features.yml", "features:\n  a: {}\n"),
+            (path, content),
+        ]);
+        let (stdout, stderr, findings) = both_modes(repo.path(), &policy(features()), 2);
+        assert_eq!(stdout, "");
+        assert_eq!(findings, json!([]));
+        assert!(
+            stderr.starts_with("rulecheck: [features/listed-in-inventory] "),
+            "{stderr}"
+        );
+        assert!(stderr.contains(message), "{stderr}");
+    }
+
+    // A value taken from a mapping is not a scalar.
+    let mut rule = features();
+    rule["consistency"]["right"]["extract"] =
+        json!({ "from": "yaml", "path": [{ "key": "features" }], "take": "value" });
+    rule["fixtures"] = json!([{
+        "files": [
+            { "path": "features/a/definition.yml" },
+            { "path": "config/features.yml", "content": "features: a\n" }
+        ],
+        "expectFindings": []
+    }]);
+    let repo = repo(&[
+        ("features/a/definition.yml", ""),
+        ("config/features.yml", "features:\n  a: {}\n"),
+    ]);
+    let stderr = both_modes(repo.path(), &policy(rule.clone()), 2).1;
+    assert!(
+        stderr.contains("the extract path selects a mapping at 2:3 where a scalar value is taken"),
+        "{stderr}"
+    );
+    // A YAML extract reads only .yml and .yaml files.
+    rule["consistency"]["right"]["paths"] = json!(["config/features.txt"]);
+    rule["paths"] = json!(["features/**", "config/features.txt"]);
+    rule["fixtures"][0]["files"][1]["path"] = json!("config/features.txt");
+    let repo = self::repo(&[
+        ("features/a/definition.yml", ""),
+        ("config/features.txt", "features: a\n"),
+    ]);
+    let stderr = both_modes(repo.path(), &policy(rule), 2).1;
+    assert!(
+        stderr.contains("yaml extracts apply to .yml and .yaml files"),
+        "{stderr}"
+    );
+
+    // A fixture with a malformed inventory fails instead of passing.
+    let mut broken = features();
+    broken["fixtures"][0]["files"][1]["content"] = json!("features: [\n");
+    let (stdout, stderr) = run(cli(&["test"], &policy(broken), Path::new(ROOT)), 1);
+    assert!(
+        format!("{stdout}{stderr}").contains("cannot parse as YAML"),
+        "{stdout}{stderr}"
+    );
+}

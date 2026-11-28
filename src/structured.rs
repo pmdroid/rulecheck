@@ -292,6 +292,100 @@ impl Structure {
     }
 }
 
+/// A consistency scope's YAML extract as written: a structure path and which
+/// text of each selected node becomes a value.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExtractSource {
+    path: Vec<Segment>,
+    take: Take,
+}
+
+/// `key` takes the mapping key that selected each node, `value` the text of
+/// each selected scalar.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Take {
+    Key,
+    Value,
+}
+
+/// A compiled YAML extract.
+pub struct Extractor {
+    path: Vec<Step>,
+    take: Take,
+}
+
+impl ExtractSource {
+    pub fn compile(self) -> Result<Extractor> {
+        if let Take::Key = self.take
+            && !matches!(
+                self.path.last(),
+                Some(Segment::Key(_) | Segment::Each(Each::Mapping, _))
+            )
+        {
+            return Err(
+                "take: \"key\" needs a path that ends in a key or an each: \"mapping\" segment"
+                    .into(),
+            );
+        }
+        Ok(Extractor {
+            path: steps(self.path, "extract path")?,
+            take: self.take,
+        })
+    }
+}
+
+impl Extractor {
+    /// Every extracted text and the byte range of the node it came from, in
+    /// document order. A file that cannot be parsed, or a selected node that
+    /// has no text to take, cannot be judged.
+    pub fn extract(&self, path: &str, content: &str) -> Result<Vec<(String, Span)>> {
+        if !(path.ends_with(".yml") || path.ends_with(".yaml")) {
+            return Err(
+                "yaml extracts apply to .yml and .yaml files; narrow the scope's paths".into(),
+            );
+        }
+        let mut values = Vec::new();
+        for document in &parse(content)? {
+            let nodes = &document.nodes;
+            for selected in select(document, &self.path)?.0 {
+                let index = match self.take {
+                    Take::Key => selected.at,
+                    Take::Value => selected.node,
+                };
+                let node = &nodes[index];
+                match &node.value {
+                    Value::Scalar(text) => values.push((
+                        text.clone(),
+                        Span {
+                            start: node.start,
+                            end: node.end,
+                        },
+                    )),
+                    Value::Alias => return Err(alias(node)),
+                    value => {
+                        let kind = match value {
+                            Value::Sequence(_) => "a sequence",
+                            _ => "a mapping",
+                        };
+                        let what = match self.take {
+                            Take::Key => "key",
+                            Take::Value => "value",
+                        };
+                        return Err(format!(
+                            "the extract path selects {kind} at {}:{} where a scalar {what} is \
+                             taken; extend the path to a scalar or narrow the scope's paths",
+                            node.line, node.column
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(values)
+    }
+}
+
 enum Value {
     Scalar(String),
     Sequence(Vec<usize>),
@@ -347,59 +441,7 @@ impl StructuredMatcher {
 
     fn check(&self, document: &Document, spans: &mut Vec<Span>) -> Result<()> {
         let nodes = &document.nodes;
-        let mut current = vec![Selected {
-            node: document.root,
-            at: document.root,
-        }];
-        let mut deepest = document.root;
-        for step in &self.path {
-            let mut next = Vec::new();
-            for selected in &current {
-                let node = &nodes[selected.node];
-                match (step, &node.value) {
-                    (_, Value::Alias) => return Err(alias(node)),
-                    (Step::Key(key), Value::Mapping(pairs)) => {
-                        no_merge(nodes, pairs, node)?;
-                        if let Some(v) = lookup(nodes, pairs, key) {
-                            next.push(v);
-                        }
-                    }
-                    (Step::Index(index), Value::Sequence(items)) => {
-                        if let Some(&item) = items.get(*index) {
-                            next.push(Selected {
-                                node: item,
-                                at: item,
-                            });
-                        }
-                    }
-                    (Step::Each(Each::Mapping, filter), Value::Mapping(pairs)) => {
-                        no_merge(nodes, pairs, node)?;
-                        for &(k, v) in pairs {
-                            if kept(nodes, v, filter)? {
-                                next.push(Selected { node: v, at: k });
-                            }
-                        }
-                    }
-                    (Step::Each(Each::Sequence, filter), Value::Sequence(items)) => {
-                        for &item in items {
-                            if kept(nodes, item, filter)? {
-                                next.push(Selected {
-                                    node: item,
-                                    at: item,
-                                });
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            if next.is_empty() {
-                current = next;
-                break;
-            }
-            deepest = next[0].node;
-            current = next;
-        }
+        let (current, deepest) = select(document, &self.path)?;
 
         let span = |index: usize| Span {
             start: nodes[index].start,
@@ -485,6 +527,65 @@ impl StructuredMatcher {
         }
         Ok(())
     }
+}
+
+/// Walks `path` from the document root. Returns the selected nodes and the
+/// deepest node the walk reached, for a `present` finding.
+fn select(document: &Document, path: &[Step]) -> Result<(Vec<Selected>, usize)> {
+    let nodes = &document.nodes;
+    let mut current = vec![Selected {
+        node: document.root,
+        at: document.root,
+    }];
+    let mut deepest = document.root;
+    for step in path {
+        let mut next = Vec::new();
+        for selected in &current {
+            let node = &nodes[selected.node];
+            match (step, &node.value) {
+                (_, Value::Alias) => return Err(alias(node)),
+                (Step::Key(key), Value::Mapping(pairs)) => {
+                    no_merge(nodes, pairs, node)?;
+                    if let Some(v) = lookup(nodes, pairs, key) {
+                        next.push(v);
+                    }
+                }
+                (Step::Index(index), Value::Sequence(items)) => {
+                    if let Some(&item) = items.get(*index) {
+                        next.push(Selected {
+                            node: item,
+                            at: item,
+                        });
+                    }
+                }
+                (Step::Each(Each::Mapping, filter), Value::Mapping(pairs)) => {
+                    no_merge(nodes, pairs, node)?;
+                    for &(k, v) in pairs {
+                        if kept(nodes, v, filter)? {
+                            next.push(Selected { node: v, at: k });
+                        }
+                    }
+                }
+                (Step::Each(Each::Sequence, filter), Value::Sequence(items)) => {
+                    for &item in items {
+                        if kept(nodes, item, filter)? {
+                            next.push(Selected {
+                                node: item,
+                                at: item,
+                            });
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if next.is_empty() {
+            return Ok((next, deepest));
+        }
+        deepest = next[0].node;
+        current = next;
+    }
+    Ok((current, deepest))
 }
 
 /// The value under `key` in a mapping, selected at its key.
