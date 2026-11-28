@@ -712,8 +712,8 @@ fn builder_reports_structure_mistakes_at_their_source() {
         ),
         (
             r#"format: "yaml""#,
-            r#"format: "json""#,
-            "10:5: structure format must be \"yaml\".",
+            r#"format: "toml""#,
+            "10:5: structure format must be \"yaml\" or \"json\".",
         ),
     ];
     for (from, to, message) in cases {
