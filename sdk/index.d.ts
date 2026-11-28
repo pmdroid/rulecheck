@@ -49,7 +49,7 @@ export interface SkipIfContent {
  * template strings, not their `${...}` substitutions. "bash" parses .sh and .bash files:
  * "comment" covers `#` comments, and "string" covers `'...'`, `$'...'` and the literal parts of
  * `"..."`, not the expansions or `$(...)` inside. Heredoc bodies are never skipped. "go" parses
- * .go files: "comment" covers `//` and `/* */` comments except directives (`//go:build`,
+ * .go files: "comment" covers line and block comments except directives (`//go:build`,
  * `//go:generate`, `// +build`, `//line`, `//export`, any `//name:arg`), which are reported, and
  * "string" covers interpreted, raw and rune literals, struct tags included. "python" parses .py
  * and .pyi files: "comment" covers `#` comments, and "string" covers every string literal,

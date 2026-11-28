@@ -163,6 +163,12 @@ const recipes = {
   "ignore-inside-bash": recipe({ "scripts/release.sh": "#!/bin/sh\n# git push --force is banned here\necho \"never git push -f\"\n" },
     { "scripts/release.sh": "#!/bin/sh\n# git push --force is banned here\ngit push --force origin main\n" },
     "scripts/release.sh:3:1: [scripts/no-force-push] Push with --force-with-lease, or open a pull request."),
+  "ignore-inside-go": recipe({ "internal/store/store.go": "package store\n\n// Never panic(err) here.\nconst help = `panic(x)`\n" },
+    { "internal/store/store.go": "package store\n\n// Never panic(err) here.\nfunc f(err error) { panic(err) }\n" },
+    "internal/store/store.go:4:21: [go/no-panic] Return an error instead of calling panic."),
+  "ignore-inside-python": recipe({ "app/calc.py": "\"\"\"Never eval(text) here.\"\"\"\n# eval(text) is banned\nNOTE = f\"eval({1 + 1})\"\n" },
+    { "app/calc.py": "\"\"\"Never eval(text) here.\"\"\"\n# eval(text) is banned\nNOTE = f\"eval({eval('1')})\"\n" },
+    "app/calc.py:3:16: [python/no-eval] Parse the input with ast.literal_eval or json.loads."),
 };
 
 function run(bin, args, { cwd, input, status = 0 } = {}) {
@@ -284,6 +290,22 @@ for (const [name, { clean, bad, finding, args: flags }] of Object.entries(recipe
       const unclosed = run(evaluator, ["check", "--root", cwd], { input, cwd, status: 2 });
       assert.equal(unclosed.stdout, "");
       assert.match(unclosed.stderr, /\[scripts\/no-force-push\] scripts\/release\.sh: ignoreInside cannot classify the match: bash may end this heredoc elsewhere than the bash grammar near 1:5/);
+    }
+    if (name === "ignore-inside-go" || name === "ignore-inside-python") {
+      // The exact commit classifies the same bytes the same way. A file the
+      // grammar reads differently from the language cannot be classified.
+      git("-c", "user.name=Rulecheck", "-c", "user.email=rulecheck@example.invalid",
+        "-c", "commit.gpgsign=false", "commit", "-qm", "Add a call");
+      scan({ expected: finding, sha: git("rev-parse", "HEAD") });
+      const [path, content, message] = name === "ignore-inside-go"
+        ? ["internal/store/store.go", "package store\n\n// void f() { panic(1); }\nimport \"C\"\n",
+          /\[go\/no-panic\] internal\/store\/store\.go: ignoreInside cannot classify the match: Go file imports "C" near 4:8/]
+        : ["app/calc.py", "# note\reval(text)\n",
+          /\[python\/no-eval\] app\/calc\.py: ignoreInside cannot classify the match: Python reads a carriage return without a newline as a line end near 1:7/];
+      write({ [path]: content });
+      const refused = run(evaluator, ["check", "--root", cwd], { input, cwd, status: 2 });
+      assert.equal(refused.stdout, "");
+      assert.match(refused.stderr, message);
     }
     if (name === "scope") {
       write(clean);

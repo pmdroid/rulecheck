@@ -37,6 +37,8 @@ import tags from '../../../examples/rules/tags.rule.ts?raw';
 import requiredTags from '../../../examples/coverage/required-tags.txt?raw';
 import ignoreInside from '../../../examples/rules/ignore-inside.rule.ts?raw';
 import ignoreInsideBash from '../../../examples/rules/ignore-inside-bash.rule.ts?raw';
+import ignoreInsideGo from '../../../examples/rules/ignore-inside-go.rule.ts?raw';
+import ignoreInsidePython from '../../../examples/rules/ignore-inside-python.rule.ts?raw';
 import regexBackreference from '../../../examples/rules/regex-backreference.rule.ts?raw';
 import regexLookahead from '../../../examples/rules/regex-lookahead.rule.ts?raw';
 import regexLookbehind from '../../../examples/rules/regex-lookbehind.rule.ts?raw';
@@ -208,7 +210,7 @@ src/poll.ts:1:12: [source/interval-needs-clear] Keep the interval handle and cal
 
 ## Skip matches in comments and strings
 
-A text rule can skip a match that sits inside a comment or a string literal. `ignoreInside` parses the file with the pinned TypeScript grammar and judges each match on its own: a match wholly inside one of the listed `contexts` is skipped, and the search moves on to the next match. Here `eval(` in a comment or a string is a mention, not a call.
+A text rule can skip a match that sits inside a comment or a string literal. `ignoreInside` parses the file with a pinned grammar (TypeScript, Bash, Go or Python) and judges each match on its own: a match wholly inside one of the listed `contexts` is skipped, and the search moves on to the next match. Here `eval(` in a comment or a string is a mention, not a call.
 
 <Code code={ignoreInside} lang="ts" title="ignore-inside.rule.ts" />
 
@@ -235,6 +237,34 @@ scripts/release.sh:3:1: [scripts/no-force-push] Push with --force-with-lease, or
 ```
 
 The Bash grammar sometimes reads a script differently from bash. A file with one of those constructs can't be classified, so the check exits 2 when the pattern matches in it. The constructs are a heredoc not closed by its exact delimiter line, a backquoted substitution, a carriage return, and a `#` after a line continuation. For example, `[scripts/no-force-push] scripts/release.sh: ignoreInside cannot classify the match: bash may end this heredoc elsewhere than the bash grammar near 1:5; …`. The [authoring guide](../authoring/#shell-scripts) lists each case and why it can't be classified.
+
+### Go
+
+With `language: "go"`, `.go` files parse with the same pinned grammar as Go syntax rules. `"comment"` covers `//` and `/* */` comments, and `"string"` covers interpreted, raw (multiline included) and rune literals, struct tags included. A directive such as `//go:generate`, `//go:build` or `//nolint:...` instructs the toolchain, so it isn't a comment and a match in it is reported.
+
+<Code code={ignoreInsideGo} lang="ts" title="ignore-inside-go.rule.ts" />
+
+The runner checks a clean file whose only mentions are in a comment and a raw string, then adds a call under the same comment. The working tree and the exact commit then both report:
+
+```text
+internal/store/store.go:4:21: [go/no-panic] Return an error instead of calling panic.
+```
+
+cgo compiles the comment before `import "C"` as C, which Rulecheck doesn't parse. With `"comment"`, a file that imports `"C"` can't be classified, so the check exits 2 when the pattern matches in it: `[go/no-panic] internal/store/store.go: ignoreInside cannot classify the match: Go file imports "C" near 4:8, …`.
+
+### Python
+
+With `language: "python"`, `.py` and `.pyi` files parse with the same pinned grammar as Python syntax rules. `"comment"` covers `#` comments. `"string"` covers every string literal, bytes, raw and triple-quoted included, and docstrings are strings. Only the literal text of an f-string or t-string is a string: each `{...}` interpolation is code, and a string nested in one is classified on its own.
+
+<Code code={ignoreInsidePython} lang="ts" title="ignore-inside-python.rule.ts" />
+
+The runner checks a clean file with mentions in a docstring, a comment and an f-string whose interpolation holds no call, then puts a call in the interpolation:
+
+```text
+app/calc.py:3:16: [python/no-eval] Parse the input with ast.literal_eval or json.loads.
+```
+
+A carriage return without a newline after it, or a coding declaration for an encoding other than UTF-8, makes Python read the file differently from the grammar, so the check exits 2 when the pattern matches in it: `[python/no-eval] app/calc.py: ignoreInside cannot classify the match: Python reads a carriage return without a newline as a line end near 1:7; …`. The [authoring guide](../authoring/#go-and-python) defines each context.
 
 ## Say what each finding matched
 

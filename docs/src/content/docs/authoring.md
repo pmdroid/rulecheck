@@ -96,7 +96,7 @@ export default defineRule({
 });
 ```
 
-The filter applies to each match, not to the file. A skipped match never hides a later one, in the default first-match check, with `--all-matches` and in fixtures. `language` is `"typescript"` or `"bash"`. With `"typescript"`, `.ts`, `.mts` and `.cts` files parse with the TypeScript grammar and `.tsx` files with the TSX grammar. With `"bash"`, `.sh` and `.bash` files parse with the pinned Bash grammar; see [Shell scripts](#shell-scripts) below. `contexts` lists `"comment"`, `"string"` or both, each once. A string context is a quoted string or the literal text of a template string, not a `${...}` substitution. With `requires`, only the `pattern` matches are filtered.
+The filter applies to each match, not to the file. A skipped match never hides a later one, in the default first-match check, with `--all-matches` and in fixtures. `language` is `"typescript"`, `"bash"`, `"go"` or `"python"`. With `"typescript"`, `.ts`, `.mts` and `.cts` files parse with the TypeScript grammar and `.tsx` files with the TSX grammar. With `"bash"`, `.sh` and `.bash` files parse with the pinned Bash grammar; see [Shell scripts](#shell-scripts) below. With `"go"`, `.go` files parse with tree-sitter-go 0.25.0, and with `"python"`, `.py` and `.pyi` files parse with tree-sitter-python 0.25.0, the same grammars as syntax rules; see [Go and Python](#go-and-python) below. `contexts` lists `"comment"`, `"string"` or both, each once. A string context is a quoted string or the literal text of a template string, not a `${...}` substitution. With `requires`, only the `pattern` matches are filtered.
 
 The file is parsed only when the pattern matches in it. If it can't be classified, because it doesn't parse or the grammar doesn't cover its extension, `check` exits 2 and `test` reports the fixture as one that cannot be judged. Rulecheck never guesses whether such a match counts. Narrow `paths` to the files the grammar covers. Only text rules take `ignoreInside`. The builder rejects it on syntax and forbidden-path rules, and the baseline `matcher` digest includes it. Rulecheck releases from before `ignoreInside` reject a policy that uses it as an unknown field (exit 2), so update every evaluator that checks the repository, including the trusted base tools in CI, before you use it. The [cookbook recipe](../cookbook/#skip-matches-in-comments-and-strings) runs it.
 
@@ -114,6 +114,23 @@ The pinned grammar, tree-sitter-bash 0.25.1, mostly reads a script the way bash 
 A string is skipped even when it holds code that a command runs later, as in `sh -c '...'`, `eval "..."` or `ssh host '...'`. The grammar can't tell which arguments a command executes, so `"string"` suits rules whose quoted mentions really are just text.
 
 Rulecheck also looked at classifying which command segment a match is in: the command name or its arguments, or the stage of a pipeline or list. The grammar gives each of these its own node (`command_name`, `command`, `pipeline`, `list`, `command_substitution`, `subshell`), so finding the segment is deterministic. Skipping by segment would not be fail-closed. Whether an argument runs depends on the command (`sudo rm`, `xargs rm`, `env rm`, `find -exec rm`), and nothing in the parse tree shows that. Backquoted and `$(...)` substitutions also share one node kind. So `ignoreInside` offers no segment contexts.
+
+### Go and Python
+
+With `language: "go"`, `"comment"` covers `//` and `/* */` comments, and `"string"` covers interpreted `"..."`, raw `` `...` `` (multiline included) and rune `'x'` literals. A struct tag such as `` `json:"name"` `` is a string literal, so it is a string, and so is an import path. Go has no interpolation.
+
+A Go directive is an instruction to the toolchain, not a comment, so a match in one is always reported. Directives follow go/ast: `//go:build`, `//go:generate`, `//go:embed`, `//go:linkname` and any other `//name:arg` with no space after `//` (lowercase letters and digits before the colon, as in `//nolint:errcheck`), `//line `, `/*line `, `//export ` and `//extern `, plus the legacy `// +build` constraint. `// go:build` with a space is prose.
+
+The comment right before `import "C"` is a cgo preamble, which cgo compiles as C. Rulecheck doesn't parse embedded C, so with `"comment"`, a `.go` file that imports `"C"` can't be classified and `check` exits 2 once the pattern matches in it. `"string"` alone still works in such a file.
+
+With `language: "python"`, `"comment"` covers `#` comments. `"string"` covers every string literal: any prefix (`b`, `r`, `u`, `rb`, `Rb`, ...), single, double and triple quotes, multiline strings, and implicitly concatenated parts one at a time. **A docstring is a string.** Python stores it as a string constant, so `"string"` skips matches in it, including doctest `>>>` examples, which Rulecheck doesn't parse as code. List only `"comment"` to keep reporting docstring matches.
+
+An f-string or t-string (`f"..."`, `rf'...'`, `t"..."`, any case) is carved: only its literal text is a string. Each `{...}` interpolation, its `!r` conversion and its `:...` format spec, nested `{...}` included, is code, and a string or comment inside one is classified on its own. In `f"{eval(x)} {'eval(y)'} {{eval(z)}}"`, `eval(x)` is reported, while `'eval(y)'` is a string and `{{eval(z)}}` is escaped literal text. Rulecheck never classifies a whole f-string as a string.
+
+The pinned Python grammar reads a few files differently from Python. They can't be classified, and `check` exits 2 once the pattern matches in them:
+
+- A carriage return not followed by a newline. Python ends the line there, but the grammar keeps the rest of the line in the `#` comment, so `# note`, a carriage return and `run()` runs `run()`. LF and CRLF files classify normally.
+- A PEP 263 coding declaration (`# -*- coding: ... -*-` or `# vim: set fileencoding=...`) on line 1 or 2 for an encoding other than UTF-8. Python decodes the bytes with it, and UTF-7, for example, turns `+AAo-` into a newline, so text that looks like a comment becomes code.
 
 ## Record where a rule came from
 
