@@ -274,7 +274,7 @@
       }
     },
     "structure": {
-      "description": "format yaml reads .yml and .yaml files as YAML and format json reads .json files as strict RFC 8259 JSON, without executing or expanding anything, and walks path in every document. present reports a document where the path selects nothing; every other assertion reports each selected node that breaks it, so a missing path reports nothing for them. has-path, matches, exact-keys and contains report a selected node of the wrong kind. YAML scalars compare by their text after unquoting, so YAML rule values are strings. JSON scalars keep their type: a string value matches only a JSON string with that decoded text, true or false only that boolean and null only null, and numbers never equal a value or match a regex. Duplicate keys (after decoding for JSON), malformed input, and YAML aliases and << merge keys on the path cannot be judged.",
+      "description": "format yaml reads .yml and .yaml files as YAML and format json reads .json files as strict RFC 8259 JSON, without executing or expanding anything, and walks path in every document. present reports a document where the path selects nothing; every other assertion reports each selected node that breaks it, so a missing path reports nothing for them. has-path, matches, not-matches, exact-keys and contains report a selected node of the wrong kind; not-matches reports a selected scalar whose text the regex matches, at the first match when the source holds it verbatim and at the scalar otherwise. YAML scalars compare by their text after unquoting, so YAML rule values are strings. JSON scalars keep their type: a string value matches only a JSON string with that decoded text, true or false only that boolean and null only null, and numbers never equal a value or match a regex. Duplicate keys (after decoding for JSON), malformed input, and YAML aliases and << merge keys on the path cannot be judged.",
       "type": "object",
       "required": ["format", "path", "assert"],
       "additionalProperties": false,
@@ -303,7 +303,7 @@
           "required": ["kind"],
           "properties": {
             "kind": {
-              "enum": ["present", "absent", "equals", "not-equals", "has-key", "has-path", "matches", "exact-keys", "contains"]
+              "enum": ["present", "absent", "equals", "not-equals", "has-key", "has-path", "matches", "not-matches", "exact-keys", "contains"]
             }
           },
           "oneOf": [
@@ -342,11 +342,11 @@
               }
             },
             {
-              "description": "A Rust regex tested against a selected scalar's text, validated when the policy loads. A JSON number, boolean or null never matches.",
+              "description": "A Rust regex tested against a selected scalar's text, validated when the policy loads. matches reports a scalar it doesn't match and not-matches one it does. A JSON number, boolean or null never matches.",
               "required": ["pattern"],
               "additionalProperties": false,
               "properties": {
-                "kind": { "const": "matches" },
+                "kind": { "enum": ["matches", "not-matches"] },
                 "pattern": { "type": "string", "minLength": 1, "maxLength": 1024 }
               }
             },

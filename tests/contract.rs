@@ -590,6 +590,7 @@ fn schema_sdk_and_evaluator_accept_the_same_rule_fields() {
         "{ key: string; matches: string; equals?: never }",
         "{ kind: \"has-path\"; path: readonly StructureRelativeSegment[] }",
         "{ kind: \"matches\"; pattern: string }",
+        "{ kind: \"not-matches\"; pattern: string }",
         "{ kind: \"exact-keys\"; keys: readonly string[] }",
         "{ kind: \"contains\"; value: string }",
         "pattern: { kind: \"literal\" | \"regex\"; value: string };",

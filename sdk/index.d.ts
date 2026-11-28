@@ -89,9 +89,10 @@ export type StructureRelativeSegment = { key: string } | { index: number };
  * each selected node that breaks it, so a missing path reports nothing for them; pair it with
  * a "present" rule when the container itself is required. Scalars compare by their text after
  * unquoting. "has-path" walks `path` from each selected node on its own. "matches" tests a
- * scalar's text with a Rust regex. "exact-keys" wants a mapping with exactly `keys`, in any
+ * scalar's text with a Rust regex, and "not-matches" reports a scalar whose text it matches,
+ * at the first match. "exact-keys" wants a mapping with exactly `keys`, in any
  * order. "contains" wants a sequence with a scalar item of text `value`. A selected node of the
- * wrong kind is a finding for these four.
+ * wrong kind is a finding for these four and for "not-matches".
  */
 export type StructureAssert =
   | { kind: "present" }
@@ -101,6 +102,7 @@ export type StructureAssert =
   | { kind: "has-key"; key: string }
   | { kind: "has-path"; path: readonly StructureRelativeSegment[] }
   | { kind: "matches"; pattern: string }
+  | { kind: "not-matches"; pattern: string }
   | { kind: "exact-keys"; keys: readonly string[] }
   | { kind: "contains"; value: string };
 
@@ -124,7 +126,8 @@ export type JsonStructurePathSegment =
 
 /**
  * The assertions of {@link StructureAssert} over JSON, where `equals`, `not-equals` and
- * `contains` take a typed {@link JsonScalar}. "matches" tests JSON strings only.
+ * `contains` take a typed {@link JsonScalar}. "matches" and "not-matches" test JSON strings
+ * only, so "not-matches" passes a number, boolean or null.
  */
 export type JsonStructureAssert =
   | { kind: "present" }
@@ -134,6 +137,7 @@ export type JsonStructureAssert =
   | { kind: "has-key"; key: string }
   | { kind: "has-path"; path: readonly StructureRelativeSegment[] }
   | { kind: "matches"; pattern: string }
+  | { kind: "not-matches"; pattern: string }
   | { kind: "exact-keys"; keys: readonly string[] }
   | { kind: "contains"; value: JsonScalar };
 
