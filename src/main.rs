@@ -43,8 +43,8 @@ rulecheck: deterministic repository checks
                                             Record existing finding counts
 
 --untracked adds non-ignored untracked files to a working-tree check.
---all-matches reports every text match instead of the first per rule and file;
-syntax rules cannot be counted yet, so selecting one exits 2.
+--all-matches reports every match instead of the first per rule and file; a
+syntax rule is counted only with selector matches: \"all\", otherwise it exits 2.
 --text-budget sets how much scoped text one check reads, in MiB: 1 to 1024,
 default 64. A check that reaches it reports partial findings and exits 2.
 --baseline FILE counts every match and reports only rule and path counts above
@@ -633,7 +633,8 @@ fn check(options: &Options) -> Result<u8> {
 /// writes the canonical baseline to stdout, or with `--write` replaces the
 /// `--baseline` file. With `--id-prefix` only those rules' entries change; the
 /// rest are kept from the existing file, which must then be valid. A partial
-/// scan, an empty text scope, a findings cap or a syntax-rule finding records
+/// scan, an empty text scope, a findings cap, a file a syntax rule cannot
+/// parse or a finding of a syntax rule without `matches: "all"` records
 /// nothing and exits 2.
 fn regenerate(options: &Options) -> Result<u8> {
     let prefix = options.prefix.as_deref();
@@ -698,15 +699,15 @@ fn write_file(path: &Path, text: &str) -> Result<()> {
     Ok(())
 }
 
-/// All-match counts must be exact, so a selected syntax rule, whose node count
-/// is not defined yet, stops the check before any file is read.
+/// All-match counts must be exact, so a selected syntax rule that did not opt
+/// in to counting stops the check before any file is read.
 fn all_matches_supported(rules: &[&CompiledRule]) -> Result<()> {
     for rule in rules {
-        if let policy::Matcher::Syntax(_) = rule.matcher {
+        if rule.matcher.uncounted_syntax() {
             return Err(format!(
-                "[{}] --all-matches does not support syntax rules: they do not count matching \
-                 nodes yet, and reporting only their first match would undercount; select text \
-                 and forbidden-path rules with --id-prefix or drop --all-matches",
+                "[{}] --all-matches counts a syntax rule only with selector matches: \"all\", \
+                 and reporting only its first match would undercount; add matches: \"all\" to \
+                 the selector, select other rules with --id-prefix or drop --all-matches",
                 rule.id
             ));
         }

@@ -728,10 +728,11 @@ fn go_and_python_selectors_report_the_first_real_comment_per_file() {
         assert!(content[*start as usize..*end as usize].starts_with(['/', '#']));
     }
 
-    // Syntax rules keep the first-match default: --all-matches refuses them.
+    // Without selector matches: "all", syntax rules keep the first-match
+    // default and --all-matches refuses them.
     let error = run(cli(&["check", "--all-matches"], &policy, root), 2);
     assert!(
-        error.contains("--all-matches does not support syntax rules"),
+        error.contains("--all-matches counts a syntax rule only with selector matches: \"all\""),
         "{error}"
     );
 }

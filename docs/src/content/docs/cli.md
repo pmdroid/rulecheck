@@ -21,7 +21,7 @@ The installed `rulecheck` command builds policy from `.rulecheck/rules/**/*.rule
 | --- | --- |
 | 0 | Successful command; no violations or fixture mismatches. |
 | 1 | One or more findings or fixture mismatches, or with `--strict-fixtures` a rule with no positive fixture. With `--baseline`, a rule and path above its allowance, or with `--strict-baseline` one below it or a stale rule entry. |
-| 2 | Could not judge, such as an invalid rule file, a builder failure, unreadable text, a file in a syntax rule's scope that doesn't parse, a text or syntax rule matching no files, a syntax rule selected with `--all-matches`, a scan that stopped at its [text budget](#scan-budget) with partial findings, or a baseline that is missing, invalid, not canonical, or recorded for other match semantics. `baseline` also exits 2 instead of recording an incomplete scan. |
+| 2 | Could not judge, such as an invalid rule file, a builder failure, unreadable text, a file in a syntax rule's scope that doesn't parse, a text or syntax rule matching no files, a syntax rule without `matches: "all"` selected with `--all-matches`, a scan that stopped at its [text budget](#scan-budget) with partial findings, or a baseline that is missing, invalid, not canonical, or recorded for other match semantics. `baseline` also exits 2 instead of recording an incomplete scan. |
 
 Findings and fixture mismatches go to stdout, one per line. Exit 2 diagnostics go to stderr. `validate` prints nothing on success, and `test` prints a count such as `4 fixtures passed`. Running `rulecheck` with no command prints the usage to stderr and exits 2, so a script that drops its command never reads as clean.
 
@@ -62,8 +62,23 @@ The matches are deterministic, and the working tree and `--commit` report the sa
 - **Order** is path, then line and column, then rule ID, as in first-match mode. When two rules match at the same position, both are listed in rule ID order.
 - **Rules with `requires`** report every match of their `pattern` in a file where `requires` matches nowhere, and no match in a file where it matches anywhere. See [require text in the same file](../cookbook/#require-text-in-the-same-file).
 - **Forbidden-path rules** still report at most one finding per path, at `1:1`.
-- **Syntax rules** are not counted yet. Rulecheck hasn't defined how nested or repeated nodes would be counted, and reporting only their first match would undercount. If any selected rule is a syntax rule, `--all-matches` exits 2 before reading files and names the rule. Select only text and forbidden-path rules with `--id-prefix`, or drop the flag.
+- **Syntax rules** are counted only when their selector sets `matches: "all"`. Each selected node is then one finding, nested nodes are separate findings, and a node enclosed by several `inside` ancestors is one; see [counting syntax nodes](../authoring/#counting-syntax-nodes). Reporting only the first node of any other syntax rule would undercount, so if a selected syntax rule lacks `matches: "all"`, `--all-matches` exits 2 before reading files and names the rule. Add the field, select other rules with `--id-prefix`, or drop the flag.
 - **The findings cap** is still 10,000 per scan. A scan with more matches exits 2 with no findings listed, so narrow the scope instead of reading a partial count.
+
+### Counted syntax rules
+
+How each command treats a syntax rule, with and without `selector.matches: "all"`:
+
+| Command | Without `matches` (v1) | With `matches: "all"` |
+| --- | --- | --- |
+| `check` | First selected node per file | First selected node per file, the same finding |
+| `check --all-matches` | Exit 2 before reading files | Every selected node |
+| `check --baseline FILE` | No allowance: the first node per file fails. An entry for the rule exits 2 | Every selected node, compared with the rule's counts per path |
+| `check --baseline FILE --strict-baseline` | As above | As above, and fewer nodes than recorded also fail |
+| `baseline` | Exit 2 if the rule has a finding. No entry when it has none | Records the node count per path |
+| `test` | `expect` only. `expectAll` is rejected when the policy loads (exit 2) | `expect` or `expectAll` |
+
+The source options combine with all of these the same way for every rule kind. The working tree, `--untracked` and `--commit SHA` give the same nodes and counts for the same file contents, so a baseline recorded from one is checked the same way against another. `--id-prefix` selects the rules, and only the selected rules are refused, counted or recorded. When a scan stops at `--text-budget`, a file doesn't parse, a scope is empty or the findings cap is reached, the check exits 2: it isn't compared with a baseline, and `baseline` writes nothing.
 
 `--all-matches` works with `--commit`, `--untracked`, `--id-prefix` and both output formats. It applies to `check` only; `rulecheck test` checks each fixture in the mode its expectation names. See [count every match](../cookbook/#count-every-match) for `expectAll` fixtures.
 

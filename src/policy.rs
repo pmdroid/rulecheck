@@ -641,7 +641,17 @@ impl Rule {
                             "{path}: expectAll is not available because {reason}; use expect"
                         ));
                     }
-                    if all.windows(2).any(|pair| pair[0] >= pair[1]) {
+                    // Nested syntax nodes can start at the same place, such as
+                    // `a!.b!` with two non-null assertions at `a`, so a syntax
+                    // fixture repeats that location once per node.
+                    if matches!(matcher, Matcher::Syntax(_)) {
+                        if all.windows(2).any(|pair| pair[0] > pair[1]) {
+                            return Err(format!(
+                                "{path}: list expectAll locations in ascending order; repeat a \
+                                 location only for nested nodes that start there"
+                            ));
+                        }
+                    } else if all.windows(2).any(|pair| pair[0] >= pair[1]) {
                         return Err(format!(
                             "{path}: list expectAll locations in ascending order without duplicates"
                         ));
@@ -1084,15 +1094,25 @@ impl Matcher {
     /// Why this matcher cannot report every match, or `None` when it can.
     pub fn all_matches_unsupported(&self) -> Option<&'static str> {
         match self {
-            Self::Syntax(_) => Some(
-                "syntax rules do not count matching nodes yet, and reporting only their first \
-                 match would undercount",
+            Self::Syntax(selector) if !selector.counted() => Some(
+                "syntax rules count matching nodes only with selector matches: \"all\", and \
+                 reporting only their first match would undercount",
             ),
             Self::ForbiddenPath => Some("forbidden-path rules report at most one finding per path"),
             Self::Requires { trigger, .. } => trigger.all_matches_unsupported(),
             Self::Contextual { pattern, .. } => pattern.all_matches_unsupported(),
-            Self::Literal(_) | Self::Regex(_) | Self::Structured(_) | Self::Consistency(_) => None,
+            Self::Literal(_)
+            | Self::Regex(_)
+            | Self::Syntax(_)
+            | Self::Structured(_)
+            | Self::Consistency(_) => None,
         }
+    }
+
+    /// A syntax rule without `matches: "all"`: it reports one finding per file
+    /// and cannot be counted or recorded in a baseline.
+    pub fn uncounted_syntax(&self) -> bool {
+        matches!(self, Self::Syntax(selector) if !selector.counted())
     }
 
     /// Every match in all-match mode, in ascending byte order, stopping after
@@ -1103,7 +1123,9 @@ impl Matcher {
     /// path is one finding. With `requires`, every trigger match is a finding
     /// when the requirement matches nowhere in the file, and none is when it
     /// does. With `ignoreInside`, the matches left after skipping ignored ones
-    /// count toward `limit`. Syntax rules are rejected before a scan starts.
+    /// count toward `limit`. A syntax rule with `matches: "all"` reports every
+    /// selected node once, in document order (see `SyntaxMatcher::find_all`);
+    /// other syntax rules are rejected before a scan starts.
     pub fn find_all(
         &self,
         path: &str,
@@ -1133,6 +1155,9 @@ impl Matcher {
             }
             (Self::Structured(structure), Some(content)) => {
                 structure.find_all(path, content, limit)?
+            }
+            (Self::Syntax(selector), Some(content)) if selector.counted() => {
+                selector.find_all(path, content, trees, limit)?
             }
             (Self::Syntax(_), _) => {
                 return Err(self.all_matches_unsupported().unwrap_or_default().into());

@@ -21,6 +21,7 @@ import syntaxReuse from '../../../examples/rules/syntax-reuse.rule.ts?raw';
 import syntaxRust from '../../../examples/rules/syntax-rust.rule.ts?raw';
 import syntaxGo from '../../../examples/rules/syntax-go.rule.ts?raw';
 import syntaxPython from '../../../examples/rules/syntax-python.rule.ts?raw';
+import syntaxCounted from '../../../examples/rules/syntax-counted.rule.ts?raw';
 import structuredYaml from '../../../examples/rules/structured-yaml.rule.ts?raw';
 import structuredYamlValue from '../../../examples/rules/structured-yaml-value.rule.ts?raw';
 import structuredYamlSteps from '../../../examples/rules/structured-yaml-steps.rule.ts?raw';
@@ -41,7 +42,7 @@ import regexLookahead from '../../../examples/rules/regex-lookahead.rule.ts?raw'
 import regexLookbehind from '../../../examples/rules/regex-lookbehind.rule.ts?raw';
 import message from '../../../examples/rules/message.rule.ts?raw';
 
-Rulecheck supports six matcher forms: **literal text**, **regex text**, **forbidden path**, **syntax**, **structured YAML** and cross-file **consistency**. The first three recipes show the text and path forms, the middle recipes show how to control where a rule applies and how to [keep two files in step](#keep-two-files-in-step), the [syntax recipes](#comments-in-function-bodies) select TypeScript, TSX, Rust, Go and Python syntax nodes, and the [structured recipes](#a-key-every-entry-must-declare) check keys and values in YAML files. The code below comes from the same TypeScript files that CI runs. Copy a recipe into `.rulecheck/rules/` and adapt its ID, paths, and fixtures.
+Rulecheck supports six matcher forms: **literal text**, **regex text**, **forbidden path**, **syntax**, **structured YAML** and cross-file **consistency**. The first three recipes show the text and path forms, the middle recipes show how to control where a rule applies and how to [keep two files in step](#keep-two-files-in-step), the [syntax recipes](#comments-in-function-bodies) select TypeScript, TSX, Rust, Go and Python syntax nodes and [count them](#count-syntax-nodes), and the [structured recipes](#a-key-every-entry-must-declare) check keys and values in YAML files. The code below comes from the same TypeScript files that CI runs. Copy a recipe into `.rulecheck/rules/` and adapt its ID, paths, and fixtures.
 
 From your project's Git checkout root, run the installed CLI after copying and adapting a rule:
 
@@ -189,7 +190,7 @@ If the third fixture listed only the first two positions, `rulecheck test` would
 src/app.ts:2:11: [source/no-todo-markers] fixture 3 expected 2 violations at 1:4, 1:12, found 3 violations at 1:4, 1:12, 2:11. Resolve the marker or move it to the issue tracker. Update the rule or fixture.
 ```
 
-`expectAll` is for text rules. A forbidden-path rule reports at most one finding per path, and syntax rules aren't counted yet, so the builder and the evaluator reject `expectAll` there. The [CLI reference](../cli/#every-match) defines the match semantics for literal, regex and zero-width patterns.
+`expectAll` is for text and structured rules, and for syntax rules that [count their nodes](#count-syntax-nodes). A forbidden-path rule reports at most one finding per path, and other syntax rules aren't counted, so the builder and the evaluator reject `expectAll` there. The [CLI reference](../cli/#every-match) defines the match semantics for literal, regex and zero-width patterns.
 
 ## Require text in the same file
 
@@ -394,6 +395,23 @@ The runner checks a clean `src/app/total.py` first. It has a module comment, a d
 ```text
 src/app/total.py:2:5: [source/no-python-function-comments] Move the explanation into a docstring or a name.
 ```
+
+## Count syntax nodes
+
+A syntax rule reports its first node per file unless its selector sets `matches: "all"`. With it, `check --all-matches`, [baselines](../baselines/) and `expectAll` fixtures count every selected node, so a syntax rule can be enabled on a repository that already has findings: record them, then fail only on new ones. This rule counts TypeScript non-null assertions.
+
+<Code code={syntaxCounted} lang="ts" title="syntax-counted.rule.ts" />
+
+The fourth fixture shows nested nodes: `user!.address!` holds two assertions that both start at `user`, so `expectAll` lists `1:11` twice. In `--format json` the two findings differ in `byteEnd`. `!=` and a `!` prefix are other node kinds, so they aren't counted. The [syntax rule reference](../authoring/#counting-syntax-nodes) defines identity, multiplicity and order.
+
+The runner checks a clean `src/user.ts` first. It then adds one assertion on each of two lines. With `--all-matches`, the working tree and the exact commit both report:
+
+```text
+src/user.ts:1:11: [source/count-non-null-assertions] Check for null or undefined instead of asserting with !.
+src/user.ts:2:11: [source/count-non-null-assertions] Check for null or undefined instead of asserting with !.
+```
+
+Without the flag, the same file reports only `src/user.ts:1:11`. To adopt the rule, record the existing assertions with `rulecheck baseline --baseline .rulecheck/baseline.json --write`. A later `rulecheck check --baseline .rulecheck/baseline.json` then fails only a file that gains an assertion.
 
 ## A key every entry must declare
 

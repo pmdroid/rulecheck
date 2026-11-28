@@ -306,10 +306,11 @@ fn scan<'a, 'p>(
                     .matcher
                     .find(path, content.as_deref(), &mut trees)
                     .map(Vec::from_iter),
-                // Syntax rules are not counted. Plain --all-matches refuses them
-                // before the scan; a baseline check gives them no allowance, so
-                // their first match per file is enough to fail it.
-                Matches::All if matches!(rule.matcher, Matcher::Syntax(_)) => rule
+                // Syntax rules without matches: "all" are not counted. Plain
+                // --all-matches refuses them before the scan; a baseline check
+                // gives them no allowance, so their first match per file is
+                // enough to fail it.
+                Matches::All if rule.matcher.uncounted_syntax() => rule
                     .matcher
                     .find(path, content.as_deref(), &mut trees)
                     .map(Vec::from_iter),

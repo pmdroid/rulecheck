@@ -21,6 +21,14 @@ export interface Selector {
   inside?: { kinds: readonly string[]; field?: string };
   /** Drop a node whose source text contains a literal or matches a Rust regex. */
   ignore?: readonly { kind: "literal" | "regex"; value: string }[];
+  /**
+   * `"all"` opts the rule in to counting: `rulecheck check --all-matches`, baselines and
+   * `expectAll` fixtures see every selected node once, and distinct nodes with the same byte
+   * range count once. Nested nodes that start at the same place are separate findings at one
+   * location, so `expectAll` repeats it. Without `matches` the rule reports one finding per file
+   * and cannot be counted or recorded in a baseline.
+   */
+  matches?: "all";
 }
 
 /**
@@ -278,7 +286,8 @@ export type Rule = RuleFields & (
       kind: "syntax";
       selector: Selector;
       skipIfContent?: SkipIfContent;
-      fixtures: readonly { path: string; content: string; expect: Location | null }[];
+      /** `expectAll` needs `selector.matches: "all"`; the builder and evaluator refuse it otherwise. */
+      fixtures: readonly TextFixture[];
     }
   | {
       kind: "structured";

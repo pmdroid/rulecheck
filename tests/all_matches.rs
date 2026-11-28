@@ -1,6 +1,7 @@
 //! Pins opt-in all-match reporting (`check --all-matches`) and `expectAll`
 //! fixtures: literal and regex match semantics, UTF-8 byte spans, output order,
-//! the findings cap, working-tree and commit agreement, the syntax-rule refusal,
+//! the findings cap, working-tree and commit agreement, the refusal of syntax rules
+//! without selector matches: "all" (tests/syntax_counts.rs covers counted ones),
 //! and the same flag and fields through the builder and the installed wrapper.
 //! Without the flag every rule still reports its first match per file.
 mod common;
@@ -448,10 +449,10 @@ fn syntax_rules_are_not_counted() {
         syntax_rule(),
         text_rule("notes/no-todo", "literal", "TODO", &["notes/*.txt"]),
     ]);
-    let refusal = "rulecheck: [source/no-comments] --all-matches does not support syntax rules: \
-                   they do not count matching nodes yet, and reporting only their first match \
-                   would undercount; select text and forbidden-path rules with --id-prefix or \
-                   drop --all-matches\n";
+    let refusal = "rulecheck: [source/no-comments] --all-matches counts a syntax rule only with \
+                   selector matches: \"all\", and reporting only its first match would \
+                   undercount; add matches: \"all\" to the selector, select other rules with \
+                   --id-prefix or drop --all-matches\n";
     let (stdout, stderr) = run(cli(&["check", "--all-matches"], &rules, root), 2);
     assert!(stdout.is_empty());
     assert_eq!(stderr, refusal);
@@ -501,7 +502,10 @@ fn syntax_rules_are_not_counted() {
     let raw = serde_json::to_vec(&json!({ "version": 1, "rules": [counted.clone()] })).unwrap();
     let (_, stderr) = run(cli(&["validate"], &raw, root), 2);
     assert!(
-        stderr.contains("src/a.ts: expectAll is not available because syntax rules do not count"),
+        stderr.contains(
+            "src/a.ts: expectAll is not available because syntax rules count matching nodes only \
+             with selector matches: \"all\""
+        ),
         "{stderr}"
     );
     let errors = common::violations(
@@ -685,7 +689,8 @@ fn builder_accepts_expect_all_and_reports_misuse_at_the_rule_file() {
         (
             "kind: \"text\",\n  paths: [\"notes/*.txt\"],\n  pattern: { kind: \"literal\", value: \"TODO\" },",
             "kind: \"syntax\",\n  paths: [\"notes/*.txt\"],\n  selector: { language: \"typescript\", node: \"comment\" },",
-            "10:52: fixture 1 uses expectAll, but syntax rules do not count matching nodes yet. Use expect.",
+            "10:52: fixture 1 uses expectAll, but syntax rules count matching nodes only with selector \
+             matches: \"all\". Add matches: \"all\" to the selector, or use expect.",
         ),
     ] {
         assert!(RULE.contains(from), "{from}");
