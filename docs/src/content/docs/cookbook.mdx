@@ -23,6 +23,7 @@ import syntaxGo from '../../../examples/rules/syntax-go.rule.ts?raw';
 import syntaxPython from '../../../examples/rules/syntax-python.rule.ts?raw';
 import structuredYaml from '../../../examples/rules/structured-yaml.rule.ts?raw';
 import structuredYamlValue from '../../../examples/rules/structured-yaml-value.rule.ts?raw';
+import structuredYamlSteps from '../../../examples/rules/structured-yaml-steps.rule.ts?raw';
 import allMatches from '../../../examples/rules/all-matches.rule.ts?raw';
 import requires from '../../../examples/rules/requires.rule.ts?raw';
 import consistencySameValues from '../../../examples/rules/consistency-same-values.rule.ts?raw';
@@ -390,4 +391,14 @@ The finding points at the job's key. The runner checks a clean workflow first, w
 
 ```text
 .github/workflows/release.yml:3:13: [ci/no-contents-write] Grant contents: write only to the job that needs it, or use read.
+```
+
+## A nested setting on selected steps
+
+A `where` filter keeps only some entries of an `each` segment. This rule keeps the steps whose `uses` matches `^actions/checkout@` and asserts `has-path`, so each of them must set `with.persist-credentials`. Other steps are out of scope. A step without `with` and a step whose `with` lacks the key are both reported, at the step, and each checkout step is judged on its own. The pattern reads the value only, so a comment or a `name` that mentions checkout doesn't make a step match.
+
+<Code code={structuredYamlSteps} lang="ts" title="structured-yaml-steps.rule.ts" />
+
+```text
+.github/workflows/ci.yml:4:9: [ci/checkout-credentials] Set with.persist-credentials: false on the checkout step.
 ```
