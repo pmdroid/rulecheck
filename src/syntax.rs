@@ -21,6 +21,17 @@ pub struct Selector {
     inside: Option<Inside>,
     #[serde(default, deserialize_with = "crate::policy::present")]
     ignore: Option<Vec<TextFilter>>,
+    /// `"all"` opts the rule in to counting: `--all-matches`, baselines and
+    /// `expectAll` see every selected node. Without it a syntax rule keeps the
+    /// v1 behaviour of one finding per file and cannot be counted.
+    #[serde(default, deserialize_with = "crate::policy::present")]
+    matches: Option<Counting>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Counting {
+    All,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -53,6 +64,7 @@ pub struct SyntaxMatcher {
     inside: Option<(Vec<String>, Option<String>)>,
     ignore: Vec<Filter>,
     dialect_note: Option<String>,
+    counted: bool,
 }
 
 enum Filter {
@@ -163,6 +175,7 @@ impl Selector {
             inside,
             ignore,
             dialect_note,
+            counted: matches!(self.matches, Some(Counting::All)),
         })
     }
 }
@@ -199,6 +212,11 @@ impl SyntaxMatcher {
         self.dialect_note.as_deref()
     }
 
+    /// Whether the rule opted in to counting with `matches: "all"`.
+    pub fn counted(&self) -> bool {
+        self.counted
+    }
+
     /// The byte range of the first selected node in document order. A file the
     /// grammar cannot parse without errors cannot be judged.
     ///
@@ -206,6 +224,23 @@ impl SyntaxMatcher {
     /// that applies to one file shares a single parse. Pass a fresh cache for
     /// each file.
     pub fn find(&self, path: &str, content: &str, trees: &mut Trees) -> Result<Option<Span>> {
+        Ok(self.find_all(path, content, trees, 1)?.into_iter().next())
+    }
+
+    /// Up to `limit` selected nodes, in document order: ascending start byte,
+    /// an enclosing node before the nodes inside it. The walk visits each node
+    /// once, so a node enclosed by several `inside` ancestors is still one
+    /// match. Distinct nodes with the same byte range, such as a node and a
+    /// same-kind child that spans all of it, are one match too: a finding is
+    /// its rule, path and byte range, so two would be indistinguishable.
+    /// Nested nodes with different ranges are separate matches.
+    pub fn find_all(
+        &self,
+        path: &str,
+        content: &str,
+        trees: &mut Trees,
+        limit: usize,
+    ) -> Result<Vec<Span>> {
         let (name, language) = dialects(self.language)
             .into_iter()
             .find(|(_, _, extensions)| extensions.iter().any(|ext| path.ends_with(ext)))
@@ -218,6 +253,10 @@ impl SyntaxMatcher {
             })?;
         let tree = trees.parse(name, &language, content)?;
         let root = tree.root_node();
+        let mut found: Vec<Span> = Vec::new();
+        if limit == 0 {
+            return Ok(found);
+        }
 
         // One pass in document order. Each frame on `path` records whether
         // its node lies inside a selected ancestor field, so a node's
@@ -232,10 +271,15 @@ impl SyntaxMatcher {
                 && node.kind() == self.node
                 && self.kept(node, content)
             {
-                return Ok(Some(Span {
-                    start: node.start_byte(),
-                    end: node.end_byte(),
-                }));
+                let span = span(node);
+                // Preorder visits a same-range node right after its ancestor
+                // or after other same-range nodes, so the last one suffices.
+                if found.last() != Some(&span) {
+                    found.push(span);
+                    if found.len() >= limit {
+                        return Ok(found);
+                    }
+                }
             }
             if cursor.goto_first_child() {
                 let child = self.child_frame(&path, cursor.node());
@@ -250,7 +294,7 @@ impl SyntaxMatcher {
                     break;
                 }
                 if !cursor.goto_parent() {
-                    return Ok(None);
+                    return Ok(found);
                 }
                 path.pop();
             }

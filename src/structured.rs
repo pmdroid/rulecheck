@@ -18,7 +18,11 @@
 //!   that breaks it, so a missing path reports nothing for them.
 //! - `has-path` walks key and index steps from each selected node on its own
 //!   and reports the entry when a step finds nothing. `matches` tests a
-//!   selected scalar's text with a Rust regex. `exact-keys` reports a missing
+//!   selected scalar's text with a Rust regex. `not-matches` reports a
+//!   selected scalar whose text the regex matches, once, at the first match
+//!   when the source holds it verbatim and at the scalar otherwise; a JSON
+//!   number, boolean or null never matches, and a mapping or a sequence is a
+//!   finding. `exact-keys` reports a missing
 //!   key at the entry and each extra key at that key. `contains` reports a
 //!   sequence without a scalar item of that text. A node of the wrong kind is
 //!   a finding for all four.
@@ -139,6 +143,7 @@ enum Assert {
     HasKey { key: String },
     HasPath { path: Vec<Segment> },
     Matches { pattern: String },
+    NotMatches { pattern: String },
     ExactKeys { keys: Vec<String> },
     Contains { value: serde_json::Value },
 }
@@ -193,6 +198,7 @@ enum Check {
     HasKey(String),
     HasPath(Vec<Step>),
     Matches(Regex),
+    NotMatches(Regex),
     ExactKeys(HashSet<String>),
     Contains(Expected),
 }
@@ -318,6 +324,9 @@ impl Structure {
             }
             Assert::Matches { pattern } => {
                 Check::Matches(regex(&pattern, "structure assert pattern")?)
+            }
+            Assert::NotMatches { pattern } => {
+                Check::NotMatches(regex(&pattern, "structure assert pattern")?)
             }
             Assert::ExactKeys { keys } => {
                 if keys.is_empty() || keys.len() > MAX_KEYS {
@@ -558,7 +567,7 @@ impl StructuredMatcher {
             spans.push(Span { start: 0, end: 0 });
         }
         for document in &documents {
-            self.check(document, &mut spans)?;
+            self.check(content, document, &mut spans)?;
         }
         spans.sort();
         spans.dedup();
@@ -566,7 +575,7 @@ impl StructuredMatcher {
         Ok(spans)
     }
 
-    fn check(&self, document: &Document, spans: &mut Vec<Span>) -> Result<()> {
+    fn check(&self, content: &str, document: &Document, spans: &mut Vec<Span>) -> Result<()> {
         let nodes = &document.nodes;
         let (current, deepest) = select(document, &self.path)?;
 
@@ -604,6 +613,17 @@ impl StructuredMatcher {
                         spans.push(span(selected.node));
                     }
                 }
+                // A string-like scalar reports its first match; a JSON number,
+                // boolean or null has no text to match, and a mapping or a
+                // sequence is the wrong kind.
+                (Check::NotMatches(regex), Value::Scalar(..)) => {
+                    if let Some(text) = text(node)
+                        && let Some(found) = regex.find(text)
+                    {
+                        spans.push(locate(content, node, text, found.start(), found.end()));
+                    }
+                }
+                (Check::NotMatches(_), _) => spans.push(span(selected.node)),
                 (Check::HasKey(key), Value::Mapping(pairs)) => {
                     no_merge(nodes, pairs, node)?;
                     if lookup(nodes, pairs, key).is_none() {
@@ -745,6 +765,150 @@ fn kept(nodes: &[Node], index: usize, filter: &Option<(String, Text)>) -> Result
         }
         _ => Ok(false),
     }
+}
+
+/// The source range of the decoded bytes `start..end` of a scalar's `text`,
+/// when the source holds both ends verbatim, else the scalar's own range.
+fn locate(content: &str, node: &Node, text: &str, start: usize, end: usize) -> Span {
+    let runs = verbatim(content, node, text);
+    let source = |at: usize, starts: bool| {
+        runs.iter().find_map(|&(from, source, len)| {
+            let inside = match (starts, start == end) {
+                (_, true) => from <= at && at <= from + len,
+                (true, false) => from <= at && at < from + len,
+                (false, false) => from < at && at <= from + len,
+            };
+            inside.then(|| source + at - from)
+        })
+    };
+    match (source(start, true), source(end, false)) {
+        (Some(start), Some(end)) => Span { start, end },
+        _ => Span {
+            start: node.start,
+            end: node.end,
+        },
+    }
+}
+
+/// Runs of a scalar's decoded text that appear byte for byte in the source,
+/// as (text offset, source offset, length), in order. Every run is checked
+/// against the source, and the list stops at the first one that differs, so
+/// a run is never guessed. A plain scalar maps up to its first line break and
+/// a YAML quoted one up to its first escape or line break, because folding
+/// and escapes change the text. A literal block maps line by line, and a JSON
+/// string between its escapes. A folded block maps nothing.
+fn verbatim(content: &str, node: &Node, text: &str) -> Vec<(usize, usize, usize)> {
+    let raw = &content.as_bytes()[node.start..node.end];
+    let at = node.start;
+    let mut runs = Vec::new();
+    let line = |from: usize, stop: &[u8]| {
+        raw[from..]
+            .iter()
+            .position(|byte| stop.contains(byte))
+            .unwrap_or(raw.len() - from)
+    };
+    match (&node.value, raw.first()) {
+        (Value::Scalar(_, Type::String), Some(b'"')) => {
+            // A JSON string: verbatim runs between escapes. Each escape
+            // decodes to one byte, or a \u escape (a surrogate pair counts
+            // as one) to its character's UTF-8 length.
+            let (mut from, mut i) = (0, 1);
+            while i < raw.len() {
+                let len = line(i, b"\\\"");
+                runs.push((from, at + i, len));
+                from += len;
+                i += len;
+                if raw.get(i) != Some(&b'\\') {
+                    break;
+                }
+                let hex = |i: usize| {
+                    std::str::from_utf8(raw.get(i..i + 4)?)
+                        .ok()
+                        .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+                };
+                let decoded = match raw.get(i + 1) {
+                    Some(b'u') => {
+                        let Some(high) = hex(i + 2) else { break };
+                        match (high, raw.get(i + 6..i + 8), hex(i + 8)) {
+                            (0xD800..=0xDBFF, Some(b"\\u"), Some(0xDC00..=0xDFFF)) => {
+                                i += 12;
+                                4
+                            }
+                            _ => {
+                                i += 6;
+                                char::from_u32(high).map_or(3, char::len_utf8)
+                            }
+                        }
+                    }
+                    _ => {
+                        i += 2;
+                        1
+                    }
+                };
+                from += decoded;
+            }
+        }
+        (Value::Scalar(_, Type::Plain), Some(b'"')) => runs.push((0, at + 1, line(1, b"\\\"\n"))),
+        (Value::Scalar(_, Type::Plain), Some(b'\'')) => {
+            // '' is one quote, and its second quote is the decoded one, so
+            // a run after it starts there. A line break folds.
+            let (mut from, mut i, mut quote) = (0, 1, 0);
+            loop {
+                let len = quote + line(i + quote, b"'\n");
+                runs.push((from, at + i, len));
+                from += len;
+                i += len;
+                if raw.get(i..i + 2) != Some(b"''") {
+                    break;
+                }
+                (i, quote) = (i + 1, 1);
+            }
+        }
+        (Value::Scalar(_, Type::Plain), Some(b'|')) => {
+            // Each line after the header, less the block's indentation,
+            // with its line break.
+            let Some(header) = raw.iter().position(|&byte| byte == b'\n') else {
+                return runs;
+            };
+            let lines: Vec<&[u8]> = raw[header + 1..].split_inclusive(|&b| b == b'\n').collect();
+            let lead = |line: &[u8]| line.iter().take_while(|&&byte| byte == b' ').count();
+            let Some(indent) = lines
+                .iter()
+                .zip(text.split('\n'))
+                .find(|(line, _)| line.iter().any(|&byte| !matches!(byte, b' ' | b'\n')))
+                .and_then(|(line, decoded)| lead(line).checked_sub(lead(decoded.as_bytes())))
+            else {
+                return runs;
+            };
+            let (mut from, mut i) = (0, header + 1);
+            // The line break is a run of its own, because chomping can drop
+            // the last one from the text.
+            for line in lines {
+                let skip = lead(line).min(indent);
+                let body = line.len() - skip - usize::from(line.ends_with(b"\n"));
+                runs.push((from, at + i + skip, body));
+                if body + skip < line.len() {
+                    runs.push((from + body, at + i + skip + body, 1));
+                }
+                from += line.len() - skip;
+                i += line.len();
+            }
+        }
+        (Value::Scalar(_, Type::Plain), Some(b'>')) => {}
+        (Value::Scalar(_, Type::Plain), _) => runs.push((0, at, line(0, b"\n"))),
+        _ => {}
+    }
+    let source = content.as_bytes();
+    let text = text.as_bytes();
+    let kept = runs
+        .iter()
+        .take_while(|&&(from, at, len)| {
+            text.get(from..from + len)
+                .is_some_and(|decoded| source.get(at..at + len) == Some(decoded))
+        })
+        .count();
+    runs.truncate(kept);
+    runs
 }
 
 /// Whether the key and index steps of `path` all find a node from `index`.

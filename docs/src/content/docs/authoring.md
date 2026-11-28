@@ -302,7 +302,7 @@ Pair the extract with a [structured JSON rule](#structured-json-rules) when a me
 
 ## Syntax rules
 
-A rule with `kind: "syntax"` takes a `selector` instead of a `pattern`. Rulecheck parses each file in scope and reports the first selected node in document order, with the same one finding per rule per file as text rules. Fixtures need `content`, as text fixtures do. The cookbook has tested examples for [TypeScript](../cookbook/#comments-in-function-bodies), [Rust](../cookbook/#comments-in-rust-function-bodies), [Go](../cookbook/#comments-in-go-function-bodies) and [Python](../cookbook/#comments-in-python-functions).
+A rule with `kind: "syntax"` takes a `selector` instead of a `pattern`. Rulecheck parses each file in scope and reports the first selected node in document order, with the same one finding per rule per file as text rules. With `matches: "all"` the rule can also be [counted](#counting-syntax-nodes). Fixtures need `content`, as text fixtures do. The cookbook has tested examples for [TypeScript](../cookbook/#comments-in-function-bodies), [Rust](../cookbook/#comments-in-rust-function-bodies), [Go](../cookbook/#comments-in-go-function-bodies) and [Python](../cookbook/#comments-in-python-functions).
 
 ```ts
 selector: {
@@ -317,8 +317,27 @@ selector: {
 - `node` is a named node kind from the grammar, such as `comment`, `non_null_expression` or `call_expression` in TypeScript, or `line_comment`, `block_comment` or `unsafe_block` in Rust. The Rust grammar has no single comment kind: `line_comment` covers `//`, `///` and `//!`, and `block_comment` covers `/* */`, so a rule for both needs two rules with the same `inside`. Go and Python each have one `comment` kind; Go's covers both `//` and `/* */`.
 - `inside` is optional. It keeps a node only when one of its ancestors has a kind in `kinds` (1 to 16 entries). With `field`, the node must also lie within that ancestor's `field` child. For example, `body` selects the function body and leaves out the parameters and return type. In Python, a comment before a function's first statement belongs to `function_definition`, not its `body`, so a Python rule that should see it omits `field`.
 - `ignore` is optional. It drops a node whose source text contains a `literal` or matches a Rust `regex` (1 to 16 filters, each 1 to 4096 bytes). A dropped node doesn't hide a later one, so the next selected node is reported.
+- `matches` is optional, and its only value is `"all"`. It opts the rule in to counting: `check --all-matches`, [baselines](../baselines/) and `expectAll` fixtures see every selected node. Without it, the rule can't be counted. See [counting syntax nodes](#counting-syntax-nodes).
 
-Node kinds and fields are the grammar's own names, and the evaluator checks them against the language's grammars when it loads the policy: both TypeScript and TSX for `"typescript"`, and the one grammar for `"rust"`, `"go"` or `"python"`. An unknown name, one that only TSX has, such as `jsx_element`, or one from the other language, such as `comment` in a Rust rule, exits 2 and names the rule. Rulecheck pins tree-sitter 0.27.2, tree-sitter-typescript 0.23.2, tree-sitter-rust 0.24.2, tree-sitter-go 0.25.0 and tree-sitter-python 0.25.0 exactly, because a grammar update can change which nodes a selector picks. A file in scope that doesn't parse without errors can't be judged: `check` exits 2 and names the file and position, and `test` reports that fixture as one that cannot be judged and exits 1. Files are read up to 1 MiB, and matching walks the tree once, so deep nesting doesn't make a check slow. Syntax rules report the first selected node only, and `check --all-matches` refuses them.
+Node kinds and fields are the grammar's own names, and the evaluator checks them against the language's grammars when it loads the policy: both TypeScript and TSX for `"typescript"`, and the one grammar for `"rust"`, `"go"` or `"python"`. An unknown name, one that only TSX has, such as `jsx_element`, or one from the other language, such as `comment` in a Rust rule, exits 2 and names the rule. Rulecheck pins tree-sitter 0.27.2, tree-sitter-typescript 0.23.2, tree-sitter-rust 0.24.2, tree-sitter-go 0.25.0 and tree-sitter-python 0.25.0 exactly, because a grammar update can change which nodes a selector picks. A file in scope that doesn't parse without errors can't be judged: `check` exits 2 and names the file and position, and `test` reports that fixture as one that cannot be judged and exits 1. Files are read up to 1 MiB, and matching walks the tree once, so deep nesting doesn't make a check slow. Without `matches: "all"`, syntax rules report the first selected node only, and `check --all-matches` refuses them.
+
+### Counting syntax nodes
+
+A syntax rule with `selector.matches: "all"` has the same adoption path as a text or structured rule. Prove it with `expectAll` fixtures, record the existing findings in a [baseline](../baselines/), and fail only on additions. The default `check` is unchanged: it still reports the first selected node per file, the same finding as without `matches`.
+
+```ts
+selector: { language: "typescript", node: "non_null_expression", matches: "all" },
+```
+
+A counted rule reports each selected node once:
+
+- **Identity.** A finding is its rule, path and byte range. The tree is walked once, so a node enclosed by several `inside` ancestors is still one finding: a comment in a function nested in another function, with `inside: { kinds: ["function_declaration"], field: "body" }`, lies in both bodies and counts once. Two distinct nodes of the selected kind with the same byte range would also be one finding. No such pair turned up in the pinned grammars, but if one occurs it counts once.
+- **Multiplicity.** Nested nodes of the selected kind are separate findings, because their ranges differ. `f(g(h()))` has three `call_expression` findings, and `user!.address!` has two `non_null_expression` findings.
+- **Order and positions.** Findings use the usual order: path, line and column, rule ID, then byte range. Two nested nodes that start at the same place share a line and column and differ in `byteEnd`, and the shorter one comes first. Positions are the same as in first-match mode, and the first counted finding in a file is the one a default check reports.
+- **Fixtures.** `expectAll` lists every node's location in ascending order. A location repeats once for each nested node that starts there, as in `[{ line: 1, column: 11 }, { line: 1, column: 11 }]` for `const c = user!.address!;`. Text and structured rules still refuse duplicates. Without `matches: "all"`, the builder and the evaluator reject `expectAll` on a syntax rule.
+- **Files that cannot be judged.** A scoped file that doesn't parse exits 2, as in a default check, so a count or a baseline is never taken from part of the files.
+
+`matches` is part of the selector, so the baseline `matcher` digest covers it. Adding or removing it, or changing `node`, `inside` or `ignore`, invalidates that rule's recorded counts. Rulecheck releases from before `matches` reject a selector that uses it as an unknown field (exit 2), so update every evaluator that checks the repository, including the trusted base tools in CI, before you use it. The [cookbook recipe](../cookbook/#count-syntax-nodes) runs a counted rule, and the [CLI reference](../cli/#counted-syntax-rules) lists how each command and source option treats syntax rules with and without `matches`.
 
 Rulecheck releases from before syntax rules reject a policy that uses `kind: "syntax"` (exit 2), and releases from before Rust, Go or Python support reject that `language` the same way. Update every evaluator that checks the repository, including the trusted base tools in CI, before you add one.
 
@@ -363,7 +382,7 @@ The rewrites have limits. A negative look-behind rewrite consumes the character 
 
 ## Structured YAML rules
 
-A rule with `kind: "structured"` takes a `structure` instead of a `pattern`. Rulecheck reads each `.yml` or `.yaml` file in scope as YAML, walks an ordered `path` through every document, and applies one `assert`. Nothing in the file is executed, and aliases, merge keys and tags are not expanded. Fixtures need `content`, as text fixtures do. The cookbook has tested recipes for [a key every job must declare](../cookbook/#a-key-every-entry-must-declare), [a forbidden value](../cookbook/#a-forbidden-yaml-value) and [a nested setting on selected steps](../cookbook/#a-nested-setting-on-selected-steps).
+A rule with `kind: "structured"` takes a `structure` instead of a `pattern`. Rulecheck reads each `.yml` or `.yaml` file in scope as YAML, walks an ordered `path` through every document, and applies one `assert`. Nothing in the file is executed, and aliases, merge keys and tags are not expanded. Fixtures need `content`, as text fixtures do. The cookbook has tested recipes for [a key every job must declare](../cookbook/#a-key-every-entry-must-declare), [a forbidden value](../cookbook/#a-forbidden-yaml-value), [a nested setting on selected steps](../cookbook/#a-nested-setting-on-selected-steps) and [a placeholder in a selected value](../cookbook/#a-placeholder-in-a-selected-value).
 
 ```ts
 structure: {
@@ -384,19 +403,20 @@ structure: {
   - `{ kind: "has-key", key }`: report each selected node that isn't a mapping with that key, at the key or item that selected it. With `each`, this checks every entry, for example that every job or every step declares a key.
   - `{ kind: "has-path", path }`: walk `path`, a list of `{ key }` and `{ index }` segments, from each selected node on its own, and report the node at the key or item that selected it when a segment finds nothing. A missing parent and a missing leaf report the same way, and one entry that passes doesn't excuse another.
   - `{ kind: "matches", pattern }`: report each selected node that isn't a scalar whose text matches the Rust regex `pattern`. Add `^` and `$` to match the whole text.
+  - `{ kind: "not-matches", pattern }`: report each selected scalar whose text the Rust regex `pattern` matches, once, however often it matches. The finding points at the first match when Rulecheck can prove where it is in the source (see **Locations** below), and at the whole scalar otherwise. A mapping or a sequence is a finding, because it has no text to test.
   - `{ kind: "exact-keys", keys }`: report each selected node that isn't a mapping with exactly these keys, in any order. A missing key is reported at the key or item that selected the mapping, and each extra key at that key, so a mapping can have both. A key that isn't a scalar is an extra key.
   - `{ kind: "contains", value }`: report each selected node that isn't a sequence with a scalar item of that text, at the key or item that selected it. An empty sequence is a finding.
 
-`has-path`, `matches`, `exact-keys` and `contains` report a selected node of the wrong kind, such as a scalar where a mapping belongs. When the path selects nothing they report nothing, like the other assertions, so pair the rule with a `present` rule on the same path when the container itself is required.
+`has-path`, `matches`, `not-matches`, `exact-keys` and `contains` report a selected node of the wrong kind, such as a scalar where a mapping belongs. When the path selects nothing they report nothing, like the other assertions, so pair the rule with a `present` rule on the same path when the container or the value itself is required. A `not-matches` rule alone passes a file without the value.
 
-`present` and `absent` need at least one segment. `value`, `key`, `equals` and each key are up to 1024 bytes without control characters; `has-path` takes 1 to 16 segments and `exact-keys` 1 to 64 distinct keys. Regexes in `matches` and `where` are 1 to 1024 bytes of Rust regex syntax, compiled once when the policy loads with the same limits as text patterns, so an invalid pattern makes `validate`, `test` and `check` exit 2 before any file is read.
+`present` and `absent` need at least one segment. `value`, `key`, `equals` and each key are up to 1024 bytes without control characters; `has-path` takes 1 to 16 segments and `exact-keys` 1 to 64 distinct keys. Regexes in `matches`, `not-matches` and `where` are 1 to 1024 bytes of Rust regex syntax, compiled once when the policy loads with the same limits as text patterns, so an invalid pattern makes `validate`, `test` and `check` exit 2 before any file is read.
 
 Matching follows these rules:
 
 - **Missing paths.** Only `present` reports a missing path. Every other assertion reports nothing when the path selects nothing, including a path whose `where` filter keeps no entry, so pair them with a `present` rule when the key is required.
 - **Multiple documents.** Each document of a `---`-separated file is checked on its own, and findings from every document are reported.
-- **Scalars.** Keys, values, `where` filters and `matches` patterns compare by the text after unquoting. Comments are never part of a value. Quoting style and tags are ignored and no type resolution happens, so `true`, `"true"` and `!!str true` all have the text `true`, and `on` stays the key `on`. A key that is itself a mapping or a sequence never matches a `key` segment. A YAML rule's `value` and `where` `equals` are strings: `true` or `null` there is rejected when the policy loads, so write `"true"`.
-- **Locations.** A finding has a one-based line and Unicode scalar column and the byte range of the node it points at, quotes included. Findings in a file come in ascending byte order, and each failing node is one finding, so `check --all-matches` and baselines count them and fixtures can use `expectAll`.
+- **Scalars.** Keys, values, `where` filters and `matches` and `not-matches` patterns compare by the text after unquoting. Comments are never part of a value. Quoting style and tags are ignored and no type resolution happens, so `true`, `"true"` and `!!str true` all have the text `true`, and `on` stays the key `on`. A key that is itself a mapping or a sequence never matches a `key` segment. A YAML rule's `value` and `where` `equals` are strings: `true` or `null` there is rejected when the policy loads, so write `"true"`.
+- **Locations.** A finding has a one-based line and Unicode scalar column and the byte range of the node it points at, quotes included. A `not-matches` finding instead points at the first match inside the value when the source holds the matched text byte for byte: in a plain scalar up to its first line break, in a quoted scalar up to its first escape or line break (`''` in single quotes counts as one quote), in a literal block (`|`) on every line, and in a JSON string between its escapes. Otherwise, such as after a folded line, in a folded block (`>`), after a YAML escape, after a tag, or when the token itself is escaped, it points at the whole scalar rather than guessing a line or column. Findings in a file come in ascending byte order, and each failing node is one finding, so `check --all-matches` and baselines count them and fixtures can use `expectAll`.
 
 A file in scope that Rulecheck can't judge makes `check` exit 2 and name the rule, file and position, in the working tree and with `--commit` alike, and `test` reports such a fixture as one that cannot be judged. That happens when:
 
@@ -407,7 +427,7 @@ A file in scope that Rulecheck can't judge makes `check` exit 2 and name the rul
 
 Files are read up to 1 MiB and count toward `--text-budget`. Parsing is a single pass over the parser's events, without recursion, and each path segment visits each selected node once. Rulecheck pins saphyr-parser 0.4.1 exactly, because a parser update can change how a file reads.
 
-Rulecheck releases from before structured rules reject a policy that uses `kind: "structured"` (exit 2), and releases from before `where`, `has-path`, `matches`, `exact-keys` and `contains` reject a policy that uses them. Update every evaluator that checks the repository, including the trusted base tools in CI, before you add one. TOML and HCL formats are not available yet.
+Rulecheck releases from before structured rules reject a policy that uses `kind: "structured"` (exit 2), releases from before `where`, `has-path`, `matches`, `exact-keys` and `contains` reject a policy that uses them, and releases from before `not-matches` reject that assertion. Update every evaluator that checks the repository, including the trusted base tools in CI, before you add one. TOML and HCL formats are not available yet.
 
 ## Structured JSON rules
 
@@ -426,7 +446,7 @@ Unlike YAML, JSON scalars keep their type, so a rule compares type and value tog
 - A string `value` (or `where` `equals`) matches only a JSON string with that text after decoding escapes, so `"true"` doesn't match `true`, and `""` doesn't match `null`.
 - `value: true` or `value: false` matches only that boolean, and `value: null` only `null`. These values are available only with `format: "json"`.
 - A number never equals a `value` and never matches a regex. Rulecheck doesn't coerce numbers, so a rule can't compare them yet.
-- `matches` and `where` `matches` test strings only: a number, boolean or `null` doesn't match, so `matches` reports it.
+- `matches`, `not-matches` and `where` `matches` test strings only: a number, boolean or `null` doesn't match, so `matches` reports it and `not-matches` passes it. To require a string there, add a `matches` rule with `pattern: "^"` on the same path.
 - Object keys are always strings and compare after decoding, so `"a\u0062"` is the key `ab`. `<<` is an ordinary key, and JSON has no aliases.
 - **Missing and `null` differ.** A member set to `null` is present: `present` passes, `absent` reports it, and `equals` reports it unless the value is `null`. A missing member is reported only by `present`, so a rule that requires a member with a given value pairs `present` with `equals`, as the cookbook recipe does.
 

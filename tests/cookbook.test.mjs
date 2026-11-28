@@ -25,6 +25,12 @@ const recipes = {
   "regex-lookbehind": recipe({ "src/app.ts": "const n = Number.parseInt(text, 10);\n" },
     { "src/app.ts": "const n = Number.parseInt(text, 10);\nconst m = parseInt(text);\n" },
     "src/app.ts:2:10: [source/no-global-parse-int] Use Number.parseInt with an explicit radix."),
+  "all-matches": recipe({ "src/app.ts": "// TODOS are tracked in the issue tracker.\nexport const ready = true;\n" },
+    { "src/app.ts": "// TODO: π FIXME\nrun(); // TODO\n" },
+    "src/app.ts:1:4: [source/no-todo-markers] Resolve the marker or move it to the issue tracker.\n"
+    + "src/app.ts:1:12: [source/no-todo-markers] Resolve the marker or move it to the issue tracker.\n"
+    + "src/app.ts:2:11: [source/no-todo-markers] Resolve the marker or move it to the issue tracker.",
+    ["--all-matches"]),
   path: recipe({ "config/app.toml": "# normal configuration\n" },
     { "config/local.override.toml": "" },
     "config/local.override.toml:1:1: [config/no-local-overrides] Move the local override outside the tracked checkout."),
@@ -80,6 +86,11 @@ const recipes = {
   "syntax-reuse": recipe({ "src/first.ts": "export function first(xs: string[]): string {\n  return xs[0] ?? \"\";\n}\n" },
     { "src/first.ts": "export function first(xs: string[]): string {\n  return xs[0]!;\n}\n" },
     "src/first.ts:2:10: [source/no-non-null-assertion] Check for null or undefined instead of asserting with !."),
+  "syntax-counted": recipe({ "src/user.ts": "export const name = user?.name ?? \"\";\n" },
+    { "src/user.ts": "const a = user!.name;\nconst b = list[0]!;\n" },
+    "src/user.ts:1:11: [source/count-non-null-assertions] Check for null or undefined instead of asserting with !.\n"
+    + "src/user.ts:2:11: [source/count-non-null-assertions] Check for null or undefined instead of asserting with !.",
+    ["--all-matches"]),
   "syntax-rust": recipe({
     "src/lib.rs": '//! Totals for the report.\n/// Sums the values.\npub fn total(xs: &[i32]) -> i32 {\n    // TODO: overflow check\n    let sep = "// none";\n    let _ = sep;\n    xs.iter().sum()\n}\n\npub fn read(p: *const i32) -> i32 {\n    // SAFETY: callers pass a valid pointer.\n    unsafe { *p }\n}\n',
   }, { "src/lib.rs": "pub fn total(xs: &[i32]) -> i32 {\n    // add them up\n    xs.iter().sum()\n}\n" },
@@ -114,6 +125,11 @@ const recipes = {
     ".github/workflows/ci.yml": "jobs:\n  build:\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          persist-credentials: false\n      - uses: actions/cache@v4\n",
   }, { ".github/workflows/ci.yml": "jobs:\n  build:\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n      - uses: actions/cache@v4\n" },
   ".github/workflows/ci.yml:4:9: [ci/checkout-credentials] Set with.persist-credentials: false on the checkout step."),
+  "structured-yaml-placeholder": recipe({
+    "deploy/prod.yml": "services:\n  api:\n    database-url: postgres://app@db/api # was CHANGE_ME\n    notes: replace CHANGE_ME\n",
+    "config/template.yml": "services:\n  api:\n    database-url: postgres://CHANGE_ME@db/api\n",
+  }, { "deploy/prod.yml": "services:\n  api:\n    database-url: \"postgres://CHANGE_ME@db/api\"\n" },
+  "deploy/prod.yml:3:31: [config/no-placeholder-url] Set database-url to the service's real connection string."),
   "structured-json": recipe({
     "packages/ui/package.json": "{\n  \"name\": \"@acme/ui\",\n  \"private\": true\n}\n",
     "package.json": "{ \"private\": \"no\" }\n",
@@ -212,7 +228,7 @@ for (const [name, { clean, bad, finding, args: flags }] of Object.entries(recipe
     write(bad);
     git("add", "-f", "--", ".");
     scan({ expected: finding });
-    if (name === "all-matches" || name.startsWith("structured")) {
+    if (name === "all-matches" || name === "syntax-counted" || name.startsWith("structured")) {
       // Without the flag the same file reports its first match only, and the
       // exact commit reports the same matches as the working tree.
       const first = run(evaluator, ["check", "--root", cwd], { input, cwd, status: 1 });

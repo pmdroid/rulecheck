@@ -406,10 +406,10 @@ function checkShape(rule, fail, setNames) {
     const assert = structure.assert;
     const kinds = {
       present: [], absent: [], equals: ["value"], "not-equals": ["value"], "has-key": ["key"],
-      "has-path": ["path"], matches: ["pattern"], "exact-keys": ["keys"], contains: ["value"],
+      "has-path": ["path"], matches: ["pattern"], "not-matches": ["pattern"], "exact-keys": ["keys"], contains: ["value"],
     };
     expect(assert, "kind", "structure assert", (value) => Object.hasOwn(kinds, value),
-      '"present", "absent", "equals", "not-equals", "has-key", "has-path", "matches", "exact-keys" or "contains"');
+      '"present", "absent", "equals", "not-equals", "has-key", "has-path", "matches", "not-matches", "exact-keys" or "contains"');
     fields(assert, "the structure assert", ["kind", ...(kinds[assert.kind] ?? [])], ["kind", ...(kinds[assert.kind] ?? [])]);
     expect(assert, "value", "structure assert", isScalar(json), scalarWant(json));
     expect(assert, "key", "structure assert", (value) => typeof value === "string", "a string");
@@ -444,7 +444,7 @@ function checkShape(rule, fail, setNames) {
   if (syntax) {
     expect(rule, "selector", "rule", isObject, "a selector object");
     const selector = rule.selector;
-    fields(selector, "the selector", ["language", "node", "inside", "ignore"], ["language", "node"]);
+    fields(selector, "the selector", ["language", "node", "inside", "ignore", "matches"], ["language", "node"]);
     expect(selector, "language", "selector", (value) => ["typescript", "rust", "go", "python"].includes(value), '"typescript", "rust", "go" or "python"');
     expect(selector, "node", "selector", (value) => typeof value === "string", "a node kind string");
     if (Object.hasOwn(selector, "inside")) {
@@ -452,6 +452,9 @@ function checkShape(rule, fail, setNames) {
       fields(selector.inside, "the selector inside", ["kinds", "field"], ["kinds"]);
       expect(selector.inside, "kinds", "selector inside", isStrings, "an array of node kind strings");
       expect(selector.inside, "field", "selector inside", (value) => typeof value === "string", "a field name string");
+    }
+    if (Object.hasOwn(selector, "matches")) {
+      expect(selector, "matches", "selector", (value) => value === "all", '"all"');
     }
     if (Object.hasOwn(selector, "ignore")) {
       expect(selector, "ignore", "selector", (value) => Array.isArray(value), "an array of text filters");
@@ -529,10 +532,12 @@ function checkShape(rule, fail, setNames) {
     };
     if (all) {
       // Mirrors Matcher::all_matches_unsupported in src/policy.rs.
-      if (rule.kind !== "text" && !structured) {
-        fail(fixture, "expectAll", syntax
-          ? `${label} uses expectAll, but syntax rules do not count matching nodes yet`
-          : `${label} uses expectAll, but forbidden-path rules report at most one finding per path`, "Use expect.");
+      if (syntax && rule.selector.matches !== "all") {
+        fail(fixture, "expectAll", `${label} uses expectAll, but syntax rules count matching nodes only with selector matches: "all"`,
+          'Add matches: "all" to the selector, or use expect.');
+      }
+      if (rule.kind !== "text" && !structured && !syntax) {
+        fail(fixture, "expectAll", `${label} uses expectAll, but forbidden-path rules report at most one finding per path`, "Use expect.");
       }
       if (Object.hasOwn(fixture, "expect")) {
         fail(fixture, "expectAll", `${label} has both expect and expectAll`, "Keep one of them.");
