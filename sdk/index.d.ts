@@ -62,27 +62,47 @@ export interface GlobSet {
 }
 
 /**
+ * Keeps only the `each` entries that are mappings whose `key` holds a scalar equal to `equals`,
+ * or matching the Rust regex `matches`. An entry without that key, or with a mapping or a
+ * sequence there, is left out.
+ */
+export type StructureWhere =
+  | { key: string; equals: string; matches?: never }
+  | { key: string; matches: string; equals?: never };
+
+/**
  * One step of a structure path. `key` selects a mapping value by its key text, `index` a
- * zero-based sequence item, and `each` every value of a mapping or every item of a sequence.
- * A step that does not fit the node selects nothing.
+ * zero-based sequence item, and `each` every value of a mapping or every item of a sequence,
+ * optionally filtered with `where`. A step that does not fit the node selects nothing.
  */
 export type StructurePathSegment =
   | { key: string }
   | { index: number }
-  | { each: "mapping" | "sequence" };
+  | { each: "mapping" | "sequence"; where?: StructureWhere };
+
+/** One concrete step of a "has-path" assertion: a mapping key or a zero-based sequence index. */
+export type StructureRelativeSegment = { key: string } | { index: number };
 
 /**
  * What a structured rule asserts about the nodes its path selects, in each YAML document.
- * "present" reports a document where the path selects nothing. "absent", "equals",
- * "not-equals" and "has-key" report every selected node that breaks the assertion, so a
- * missing path reports nothing for them. Scalars compare by their text after unquoting.
+ * "present" reports a document where the path selects nothing. Every other assertion reports
+ * each selected node that breaks it, so a missing path reports nothing for them; pair it with
+ * a "present" rule when the container itself is required. Scalars compare by their text after
+ * unquoting. "has-path" walks `path` from each selected node on its own. "matches" tests a
+ * scalar's text with a Rust regex. "exact-keys" wants a mapping with exactly `keys`, in any
+ * order. "contains" wants a sequence with a scalar item of text `value`. A selected node of the
+ * wrong kind is a finding for these four.
  */
 export type StructureAssert =
   | { kind: "present" }
   | { kind: "absent" }
   | { kind: "equals"; value: string }
   | { kind: "not-equals"; value: string }
-  | { kind: "has-key"; key: string };
+  | { kind: "has-key"; key: string }
+  | { kind: "has-path"; path: readonly StructureRelativeSegment[] }
+  | { kind: "matches"; pattern: string }
+  | { kind: "exact-keys"; keys: readonly string[] }
+  | { kind: "contains"; value: string };
 
 /**
  * Reads .yml and .yaml files as YAML without executing or expanding anything. A file that

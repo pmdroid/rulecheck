@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 const TIMEOUT: &str = include_str!("../docs/examples/rules/structured-yaml.rule.ts");
 const VALUE: &str = include_str!("../docs/examples/rules/structured-yaml-value.rule.ts");
+const STEPS: &str = include_str!("../docs/examples/rules/structured-yaml-steps.rule.ts");
 
 fn cli(args: &[&str], policy: &[u8], root: &Path) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_rulecheck-evaluator"))
@@ -161,11 +162,12 @@ fn cookbook_rules_pass_their_fixtures_and_match_the_schema() {
         &[
             ("structured-yaml.rule.ts", TIMEOUT),
             ("structured-yaml-value.rule.ts", VALUE),
+            ("structured-yaml-steps.rule.ts", STEPS),
         ],
     );
     assert_eq!(
         run(cli(&["test"], &policy, repo.path()), 0),
-        "16 fixtures passed\n"
+        "21 fixtures passed\n"
     );
     let schema: Value = serde_json::from_str(include_str!("../schema/policy-v1.json")).unwrap();
     let value: Value = serde_json::from_slice(&policy).unwrap();
@@ -499,9 +501,111 @@ fn malformed_structures_are_rejected_by_schema_and_loader() {
         (
             with(
                 "/structure/assert",
-                json!({ "kind": "matches", "value": "x" }),
+                json!({ "kind": "regex", "value": "x" }),
             ),
             "unknown variant",
+        ),
+        (
+            with(
+                "/structure/assert",
+                json!({ "kind": "matches", "value": "x" }),
+            ),
+            "field",
+        ),
+        (
+            with(
+                "/structure/path/0",
+                json!({ "key": "jobs", "where": { "key": "a", "equals": "b" } }),
+            ),
+            "where filter belongs to an each segment",
+        ),
+        (
+            with(
+                "/structure/path/0",
+                json!({ "each": "sequence", "where": { "key": "a", "equals": "b", "matches": "c" } }),
+            ),
+            "exactly one of equals or matches",
+        ),
+        (
+            with(
+                "/structure/path/0",
+                json!({ "each": "sequence", "where": { "key": "a" } }),
+            ),
+            "exactly one of equals or matches",
+        ),
+        (
+            with(
+                "/structure/path/0",
+                json!({ "each": "sequence", "where": { "equals": "b" } }),
+            ),
+            "missing field `key`",
+        ),
+        (
+            with(
+                "/structure/path/0",
+                json!({ "each": "sequence", "where": { "key": "", "equals": "b" } }),
+            ),
+            "where key must be 1 to 1024 bytes",
+        ),
+        (
+            with(
+                "/structure/assert",
+                json!({ "kind": "matches", "pattern": "" }),
+            ),
+            "pattern must be 1 to 1024 bytes",
+        ),
+        (
+            with(
+                "/structure/assert",
+                json!({ "kind": "has-path", "path": [] }),
+            ),
+            "has-path assertion needs at least one path segment",
+        ),
+        (
+            with(
+                "/structure/assert",
+                json!({ "kind": "has-path", "path": [{ "each": "mapping" }] }),
+            ),
+            "has-path segments are key or index steps",
+        ),
+        (
+            with(
+                "/structure/assert",
+                json!({ "kind": "has-path", "path": vec![json!({ "index": 0 }); 17] }),
+            ),
+            "at most 16 has-path segments",
+        ),
+        (
+            with(
+                "/structure/assert",
+                json!({ "kind": "exact-keys", "keys": [] }),
+            ),
+            "lists 1 to 64 keys",
+        ),
+        (
+            with(
+                "/structure/assert",
+                json!({ "kind": "exact-keys", "keys": ["a", "b", "a"] }),
+            ),
+            "lists the key \"a\" twice",
+        ),
+        (
+            with(
+                "/structure/assert",
+                json!({ "kind": "exact-keys", "keys": [""] }),
+            ),
+            "1 to 1024 bytes",
+        ),
+        (
+            with("/structure/assert", json!({ "kind": "contains" })),
+            "missing field `value`",
+        ),
+        (
+            with(
+                "/structure/assert",
+                json!({ "kind": "contains", "value": "a", "key": "b" }),
+            ),
+            "unknown field",
         ),
     ];
     for (rule, message) in cases {
@@ -565,7 +669,14 @@ fn large_and_nested_files_are_judged_in_bounded_time() {
     );
     let repo = repo();
     let root = repo.path();
-    let policy = built(root, &[("structured-yaml.rule.ts", TIMEOUT)]);
+    // The where filter tests every step and keeps none: no checkout steps.
+    let policy = built(
+        root,
+        &[
+            ("structured-yaml.rule.ts", TIMEOUT),
+            ("structured-yaml-steps.rule.ts", STEPS),
+        ],
+    );
     write(root, ".github/workflows/big.yml", &big);
     write(root, ".github/workflows/nested.yml", &nested);
     let sha = commit(root);
@@ -623,6 +734,397 @@ fn builder_reports_structure_mistakes_at_their_source() {
         assert_eq!(output.status.code(), Some(2), "{stderr}");
         assert!(
             stderr.contains(&format!(".rulecheck/rules/timeout.rule.ts:{message}")),
+            "{stderr}"
+        );
+    }
+}
+
+/// Findings as `path:line:column id` with the source text they point at.
+fn located(root: &Path, result: &str) -> Vec<String> {
+    findings(result)
+        .into_iter()
+        .map(|(id, path, line, column, start, end)| {
+            let text = fs::read_to_string(root.join(&path)).unwrap();
+            let first = text[start as usize..end as usize]
+                .lines()
+                .next()
+                .unwrap_or("");
+            format!("{path}:{line}:{column} {id} {first}")
+        })
+        .collect()
+}
+
+fn scoped(id: &str, path: &str, segments: Value, assert: Value) -> Value {
+    let mut rule = rule(id, segments, assert);
+    rule["paths"] = json!([path]);
+    rule
+}
+
+/// `where` keeps only entries whose sibling scalar matches, and `has-path`
+/// reports each kept entry that misses a parent or a leaf on its own.
+#[test]
+fn where_filters_entries_and_has_path_checks_each_one() {
+    let steps = |filter: Value| {
+        json!([
+            { "key": "jobs" }, { "each": "mapping" }, { "key": "steps" },
+            { "each": "sequence", "where": filter }
+        ])
+    };
+    let rules = [
+        scoped(
+            "w/deploy-token",
+            "w.yml",
+            steps(json!({ "key": "name", "equals": "Deploy" })),
+            json!({ "kind": "has-path", "path": [{ "key": "with" }, { "key": "token" }] }),
+        ),
+        scoped(
+            "w/publish-with",
+            "w.yml",
+            steps(json!({ "key": "name", "matches": "^Pub" })),
+            json!({ "kind": "has-path", "path": [{ "key": "with" }, { "index": 0 }] }),
+        ),
+        scoped(
+            "w/self-hosted-timeout",
+            "w.yml",
+            json!([
+                { "key": "jobs" },
+                { "each": "mapping", "where": { "key": "runs-on", "equals": "self-hosted" } }
+            ]),
+            json!({ "kind": "has-key", "key": "timeout-minutes" }),
+        ),
+    ];
+    let policy = policy(&rules);
+    let repo = repo();
+    let root = repo.path();
+    write(
+        root,
+        "w.yml",
+        "\
+jobs:
+  build:
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Deploy
+        run: ./deploy
+      - name: Deploy
+        with:
+          token: x
+  release:
+    steps:
+      - name: \"Deploy\" # quoted
+        with: {}
+      - name: [Deploy]
+      - run: echo Deploy
+      - name: Publish
+        with: [a]
+      - name: Publish later
+        with: {a: 1}
+      - Deploy
+    runs-on: self-hosted
+",
+    );
+    let sha = commit(root);
+    let result = both_modes(
+        root,
+        &policy,
+        &sha,
+        &["--all-matches", "--format", "json"],
+        1,
+    );
+    assert_eq!(
+        located(root, &result),
+        [
+            // The second step named Deploy passes; the first misses the
+            // whole with parent. Checkout and unnamed steps are not kept.
+            "w.yml:6:9 w/deploy-token name: Deploy",
+            // build has no runs-on, so only release is kept.
+            "w.yml:11:3 w/self-hosted-timeout release",
+            // Quoting doesn't change the name; with is there, token isn't.
+            "w.yml:13:9 w/deploy-token name: \"Deploy\" # quoted",
+            // A mapping has no index 0; a sequence does.
+            "w.yml:19:9 w/publish-with name: Publish later",
+        ]
+    );
+
+    // Each matching entry passes on its own.
+    write(
+        root,
+        "w.yml",
+        "jobs:\n  a:\n    steps:\n      - {name: Deploy, with: {token: 1}}\n      - {name: Deploy, with: {token: 2}}\n",
+    );
+    let sha = commit(root);
+    both_modes(root, &policy, &sha, &[], 0);
+}
+
+/// `matches` tests a scalar's unquoted text; comments and other fields don't
+/// count, and a non-scalar is a finding.
+#[test]
+fn matches_tests_scalar_text_only() {
+    let policy = policy(&[scoped(
+        "m/pinned-runner",
+        "m.yml",
+        json!([{ "key": "jobs" }, { "each": "mapping" }, { "key": "runs-on" }]),
+        json!({ "kind": "matches", "pattern": "^ubuntu-[0-9]+\\.[0-9]+$" }),
+    )]);
+    let repo = repo();
+    let root = repo.path();
+    write(
+        root,
+        "m.yml",
+        "\
+jobs:
+  a:
+    runs-on: ubuntu-24.04 # not ubuntu-latest
+  b:
+    runs-on: \"ubuntu-latest\"
+    image: ubuntu-24.04 # runs-on: ubuntu-24.04
+  c:
+    runs-on: [ubuntu-24.04]
+  d:
+    image: ubuntu-latest
+  e:
+    runs-on: 'ubuntu-22.04'
+",
+    );
+    let sha = commit(root);
+    let result = both_modes(
+        root,
+        &policy,
+        &sha,
+        &["--all-matches", "--format", "json"],
+        1,
+    );
+    assert_eq!(
+        located(root, &result),
+        [
+            "m.yml:5:14 m/pinned-runner \"ubuntu-latest\"",
+            // A flow sequence's range ends at its last item.
+            "m.yml:8:14 m/pinned-runner [ubuntu-24.04",
+        ]
+    );
+}
+
+/// `exact-keys` reports a missing key at the mapping's key and each extra
+/// key at that key; order doesn't matter, a non-mapping is a finding and a
+/// missing container selects nothing.
+#[test]
+fn exact_keys_compare_key_sets() {
+    let policy = policy(&[scoped(
+        "k/permissions",
+        "k.yml",
+        json!([{ "key": "permissions" }]),
+        json!({ "kind": "exact-keys", "keys": ["contents", "id-token"] }),
+    )]);
+    let repo = repo();
+    let root = repo.path();
+    write(
+        root,
+        "k.yml",
+        "\
+permissions: {id-token: write, contents: read}
+---
+permissions:
+  contents: read
+---
+permissions:
+  contents: read
+  id-token: write
+  packages: write
+---
+permissions: read-all
+---
+on: push
+---
+permissions:
+  'id-token': write
+  issues: write
+",
+    );
+    let sha = commit(root);
+    let result = both_modes(
+        root,
+        &policy,
+        &sha,
+        &["--all-matches", "--format", "json"],
+        1,
+    );
+    assert_eq!(
+        located(root, &result),
+        [
+            "k.yml:3:1 k/permissions permissions",
+            "k.yml:9:3 k/permissions packages",
+            "k.yml:11:1 k/permissions permissions",
+            // Missing contents and extra issues in one mapping.
+            "k.yml:15:1 k/permissions permissions",
+            "k.yml:17:3 k/permissions issues",
+        ]
+    );
+}
+
+/// `contains` wants a sequence with a scalar item of that text, in flow or
+/// block style.
+#[test]
+fn contains_checks_sequence_membership() {
+    let policy = policy(&[scoped(
+        "c/main",
+        "c.yml",
+        json!([{ "key": "branches" }]),
+        json!({ "kind": "contains", "value": "main" }),
+    )]);
+    let repo = repo();
+    let root = repo.path();
+    write(
+        root,
+        "c.yml",
+        "\
+branches: [dev, main]
+---
+branches:
+  - dev
+  - \"main\" # quoted
+---
+branches: [dev] # main
+---
+branches: []
+---
+branches: main
+---
+other: [main]
+---
+branches:
+  - [main]
+  - {main: 1}
+",
+    );
+    let sha = commit(root);
+    let result = both_modes(
+        root,
+        &policy,
+        &sha,
+        &["--all-matches", "--format", "json"],
+        1,
+    );
+    assert_eq!(
+        located(root, &result),
+        [
+            "c.yml:7:1 c/main branches",
+            "c.yml:9:1 c/main branches",
+            "c.yml:11:1 c/main branches",
+            "c.yml:15:1 c/main branches",
+        ]
+    );
+}
+
+/// Aliases and merge keys reached by a filter or an assertion cannot be
+/// judged; an invalid regex fails when the policy loads, before any file.
+#[test]
+fn new_selectors_fail_closed() {
+    let cases = [
+        (
+            json!([{ "key": "jobs" }, { "each": "sequence", "where": { "key": "name", "equals": "a" } }]),
+            json!({ "kind": "present" }),
+            "shared: &n a\njobs:\n  - name: *n\n",
+            "reaches a YAML alias at 3:11",
+        ),
+        (
+            json!([{ "key": "jobs" }]),
+            json!({ "kind": "has-path", "path": [{ "key": "a" }, { "key": "b" }] }),
+            "s: &s {b: 1}\njobs:\n  a: *s\n",
+            "reaches a YAML alias at 3:6",
+        ),
+        (
+            json!([{ "key": "jobs" }]),
+            json!({ "kind": "exact-keys", "keys": ["a"] }),
+            "s: &s {a: 1}\njobs:\n  <<: *s\n",
+            "<< merge key at 3:3",
+        ),
+        (
+            json!([{ "key": "jobs" }]),
+            json!({ "kind": "contains", "value": "main" }),
+            "s: &s main\njobs: [dev, *s]\n",
+            "reaches a YAML alias at 2:13",
+        ),
+    ];
+    for (segments, assert, content, message) in cases {
+        let bytes = policy(&[scoped("f/x", "f.yml", segments, assert)]);
+        let repo = repo();
+        let root = repo.path();
+        write(root, "f.yml", content);
+        let sha = commit(root);
+        let error = both_modes(root, &bytes, &sha, &[], 2);
+        assert!(
+            error.contains("[f/x] f.yml: ") && error.contains(message),
+            "{error}"
+        );
+    }
+
+    // The schema can't check regex syntax; the loader rejects it with the
+    // regex crate's message, without reading any file.
+    let invalid = [
+        (
+            json!([{ "key": "jobs" }, { "each": "sequence", "where": { "key": "a", "matches": "(" } }]),
+            json!({ "kind": "present" }),
+            "structure path where matches \"(\" is not a valid Rust regex",
+        ),
+        (
+            json!([{ "key": "jobs" }]),
+            json!({ "kind": "matches", "pattern": "a[" }),
+            "structure assert pattern \"a[\" is not a valid Rust regex",
+        ),
+    ];
+    for (segments, assert, message) in invalid {
+        let bytes = policy(&[scoped("f/x", "f.yml", segments, assert)]);
+        let repo = repo();
+        for command in ["validate", "check"] {
+            let error = run(cli(&[command], &bytes, repo.path()), 2);
+            assert!(error.contains(message), "{error}");
+        }
+    }
+}
+
+/// The builder points at a misplaced where and a bad has-path segment.
+#[test]
+fn builder_reports_new_structure_mistakes_at_their_source() {
+    let cases = [
+        (
+            TIMEOUT,
+            r#"{ key: "jobs" }"#,
+            r#"{ key: "jobs", where: { key: "a", equals: "b" } }"#,
+            "12:27: structure path 1 where belongs to an each segment.",
+        ),
+        (
+            STEPS,
+            r#"where: { key: "uses", matches: "^actions/checkout@" }"#,
+            r#"where: { key: "uses" }"#,
+            "16:27: structure path 4 where must have exactly one of equals or matches.",
+        ),
+        (
+            STEPS,
+            r#"{ key: "persist-credentials" }"#,
+            r#"{ each: "mapping" }"#,
+            "19:59: Unknown property each in has-path segment 2. Use key and index.",
+        ),
+    ];
+    for (source, from, to, message) in cases {
+        assert!(source.contains(from), "{from}");
+        let repo = repo();
+        let root = repo.path();
+        write(
+            root,
+            ".rulecheck/rules/r.rule.ts",
+            &source.replace(from, to),
+        );
+        let output = Command::new("node")
+            .arg(Path::new(ROOT).join("tools/build.mjs"))
+            .arg("--root")
+            .arg(root)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        assert_eq!(output.status.code(), Some(2), "{stderr}");
+        assert!(
+            stderr.contains(&format!(".rulecheck/rules/r.rule.ts:{message}")),
             "{stderr}"
         );
     }

@@ -274,7 +274,7 @@
       }
     },
     "structure": {
-      "description": "Reads .yml and .yaml files as YAML, without executing or expanding anything, and walks path in every document. present reports a document where the path selects nothing; absent, equals, not-equals and has-key report every selected node that breaks the assertion. Scalars compare by their text after unquoting. Duplicate keys, malformed input, aliases and << merge keys on the path cannot be judged.",
+      "description": "Reads .yml and .yaml files as YAML, without executing or expanding anything, and walks path in every document. present reports a document where the path selects nothing; every other assertion reports each selected node that breaks it, so a missing path reports nothing for them. has-path, matches, exact-keys and contains report a selected node of the wrong kind. Scalars compare by their text after unquoting. Duplicate keys, malformed input, aliases and << merge keys on the path cannot be judged.",
       "type": "object",
       "required": ["format", "path", "assert"],
       "additionalProperties": false,
@@ -290,39 +290,110 @@
         "assert": {
           "type": "object",
           "required": ["kind"],
-          "additionalProperties": false,
           "properties": {
-            "kind": { "enum": ["present", "absent", "equals", "not-equals", "has-key"] },
-            "value": { "type": "string", "maxLength": 1024 },
-            "key": { "type": "string", "minLength": 1, "maxLength": 1024 }
+            "kind": {
+              "enum": ["present", "absent", "equals", "not-equals", "has-key", "has-path", "matches", "exact-keys", "contains"]
+            }
           },
           "oneOf": [
             {
-              "properties": { "kind": { "enum": ["present", "absent"] }, "value": { "not": {} }, "key": { "not": {} } }
+              "additionalProperties": false,
+              "properties": { "kind": { "enum": ["present", "absent"] } }
             },
             {
               "required": ["value"],
-              "properties": { "kind": { "enum": ["equals", "not-equals"] }, "key": { "not": {} } }
+              "additionalProperties": false,
+              "properties": {
+                "kind": { "enum": ["equals", "not-equals", "contains"] },
+                "value": { "type": "string", "maxLength": 1024 }
+              }
             },
             {
               "required": ["key"],
-              "properties": { "kind": { "const": "has-key" }, "value": { "not": {} } }
+              "additionalProperties": false,
+              "properties": {
+                "kind": { "const": "has-key" },
+                "key": { "type": "string", "minLength": 1, "maxLength": 1024 }
+              }
+            },
+            {
+              "description": "Key and index steps walked from each selected node; a step that finds nothing reports the node at the key or item that selected it.",
+              "required": ["path"],
+              "additionalProperties": false,
+              "properties": {
+                "kind": { "const": "has-path" },
+                "path": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 16,
+                  "items": { "$ref": "#/$defs/structureRelativeSegment" }
+                }
+              }
+            },
+            {
+              "description": "A Rust regex tested against a selected scalar's text, validated when the policy loads.",
+              "required": ["pattern"],
+              "additionalProperties": false,
+              "properties": {
+                "kind": { "const": "matches" },
+                "pattern": { "type": "string", "minLength": 1, "maxLength": 1024 }
+              }
+            },
+            {
+              "description": "The exact key set of a selected mapping, in any order.",
+              "required": ["keys"],
+              "additionalProperties": false,
+              "properties": {
+                "kind": { "const": "exact-keys" },
+                "keys": {
+                  "type": "array",
+                  "minItems": 1,
+                  "maxItems": 64,
+                  "uniqueItems": true,
+                  "items": { "type": "string", "minLength": 1, "maxLength": 1024 }
+                }
+              }
             }
           ]
         }
       }
     },
     "structurePathSegment": {
-      "description": "key selects a mapping value by its key text, index a zero-based sequence item, each every mapping value or sequence item.",
+      "description": "key selects a mapping value by its key text, index a zero-based sequence item, each every mapping value or sequence item. where keeps only the each entries that are mappings whose key holds a scalar equal to equals or matching the matches Rust regex.",
       "type": "object",
       "additionalProperties": false,
       "minProperties": 1,
       "properties": {
         "key": { "type": "string", "maxLength": 1024 },
         "index": { "type": "integer", "minimum": 0 },
-        "each": { "enum": ["mapping", "sequence"] }
+        "each": { "enum": ["mapping", "sequence"] },
+        "where": { "$ref": "#/$defs/structureWhere" }
       },
+      "if": { "required": ["where"] },
+      "then": { "required": ["each"] },
       "oneOf": [{ "required": ["key"] }, { "required": ["index"] }, { "required": ["each"] }]
+    },
+    "structureWhere": {
+      "type": "object",
+      "required": ["key"],
+      "additionalProperties": false,
+      "properties": {
+        "key": { "type": "string", "minLength": 1, "maxLength": 1024 },
+        "equals": { "type": "string", "maxLength": 1024 },
+        "matches": { "type": "string", "minLength": 1, "maxLength": 1024 }
+      },
+      "oneOf": [{ "required": ["equals"] }, { "required": ["matches"] }]
+    },
+    "structureRelativeSegment": {
+      "description": "key selects a mapping value by its key text and index a zero-based sequence item.",
+      "type": "object",
+      "additionalProperties": false,
+      "minProperties": 1,
+      "properties": {
+        "key": { "type": "string", "maxLength": 1024 },
+        "index": { "type": "integer", "minimum": 0 }
+      },
+      "oneOf": [{ "required": ["key"] }, { "required": ["index"] }]
     },
     "consistency": {
       "description": "Consistency rules only. Each scope selects files inside the rule's paths, exclude and excludeSets, and extract captures one value per match. A value is trimmed of surrounding whitespace, an empty value is dropped and a repeated value counts once. A scope extracts at most 10000 values of at most 1024 bytes. same-values reports each value found in one scope but not the other, at its first occurrence. path-exists reports each reference that does not resolve to a regular file of the rule's inventory; a reference resolves lexically from the repository root or from the referencing file's directory, and one that is absolute, contains a backslash, control character, empty segment or .git, or climbs above the root is reported as escaping the repository. A scope with no file, or a symlink or submodule in the rule's scope, exits 2.",
