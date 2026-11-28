@@ -8,23 +8,35 @@
 //! - `key` selects a mapping value by its scalar key text, `index` a sequence
 //!   item, `each` every mapping value or every sequence item. A step that does
 //!   not fit the node (missing key, scalar, out-of-range index) selects nothing.
+//! - `each` with `where` keeps only the entries that are mappings whose `key`
+//!   holds a scalar equal to `equals` or matching the `matches` regex. An
+//!   entry without that key, or with a non-scalar value there, is dropped.
 //! - `present` reports a document whose path selects nothing, at the deepest
-//!   node the path reached. `absent`, `equals`, `not-equals` and `has-key`
-//!   report each selected node, so a missing path reports nothing for them.
+//!   node the path reached. Every other assertion reports each selected node
+//!   that breaks it, so a missing path reports nothing for them.
+//! - `has-path` walks key and index steps from each selected node on its own
+//!   and reports the entry when a step finds nothing. `matches` tests a
+//!   selected scalar's text with a Rust regex. `exact-keys` reports a missing
+//!   key at the entry and each extra key at that key. `contains` reports a
+//!   sequence without a scalar item of that text. A node of the wrong kind is
+//!   a finding for all four.
 //! - Scalars compare by their text after unquoting; tags and quoting style are
 //!   ignored and no type resolution happens (`true`, `"true"` and `'true'` are
 //!   all the text "true").
 //! - A file that does not parse, has a duplicate key in any mapping, nests
 //!   deeper or holds more nodes than the limits cannot be judged. So can a
-//!   path that reaches an alias or looks up keys in a mapping with a `<<`
-//!   merge key, because Rulecheck does not expand either.
+//!   path, filter or assertion that reaches an alias or looks up keys in a
+//!   mapping with a `<<` merge key, because Rulecheck does not expand either.
+use crate::dialect;
 use crate::policy::{Result, Span};
+use regex::Regex;
 use saphyr_parser::{Event, Parser};
 use serde::Deserialize;
 use std::collections::HashSet;
 
 const MAX_SEGMENTS: usize = 16;
 const MAX_VALUE: usize = 1024;
+const MAX_KEYS: usize = 64;
 pub const MAX_DEPTH: usize = 128;
 pub const MAX_NODES: usize = 200_000;
 
@@ -47,10 +59,11 @@ enum Format {
 enum Segment {
     Key(String),
     Index(usize),
-    Each(Each),
+    Each(Each, Option<Where>),
 }
 
-/// A segment as written: exactly one of `key`, `index` or `each`.
+/// A segment as written: exactly one of `key`, `index` or `each`, and a
+/// `where` filter only beside `each`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawSegment {
@@ -60,15 +73,20 @@ struct RawSegment {
     index: Option<usize>,
     #[serde(default, deserialize_with = "crate::policy::present")]
     each: Option<Each>,
+    #[serde(default, rename = "where", deserialize_with = "crate::policy::present")]
+    filter: Option<Where>,
 }
 
 impl TryFrom<RawSegment> for Segment {
     type Error = &'static str;
     fn try_from(raw: RawSegment) -> std::result::Result<Self, Self::Error> {
-        match (raw.key, raw.index, raw.each) {
-            (Some(key), None, None) => Ok(Self::Key(key)),
-            (None, Some(index), None) => Ok(Self::Index(index)),
-            (None, None, Some(each)) => Ok(Self::Each(each)),
+        match (raw.key, raw.index, raw.each, raw.filter) {
+            (Some(key), None, None, None) => Ok(Self::Key(key)),
+            (None, Some(index), None, None) => Ok(Self::Index(index)),
+            (None, None, Some(each), filter) => Ok(Self::Each(each, filter)),
+            (_, _, None, Some(_)) => {
+                Err("a structure path where filter belongs to an each segment")
+            }
             _ => Err("a structure path segment has exactly one of key, index or each"),
         }
     }
@@ -81,6 +99,18 @@ enum Each {
     Sequence,
 }
 
+/// An `each` filter as written: a key of the entry and exactly one test of
+/// its scalar value.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Where {
+    key: String,
+    #[serde(default, deserialize_with = "crate::policy::present")]
+    equals: Option<String>,
+    #[serde(default, deserialize_with = "crate::policy::present")]
+    matches: Option<String>,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 enum Assert {
@@ -89,51 +119,176 @@ enum Assert {
     Equals { value: String },
     NotEquals { value: String },
     HasKey { key: String },
+    HasPath { path: Vec<Segment> },
+    Matches { pattern: String },
+    ExactKeys { keys: Vec<String> },
+    Contains { value: String },
+}
+
+/// A scalar test, compiled when the policy loads.
+enum Text {
+    Equals(String),
+    Matches(Regex),
+}
+
+impl Text {
+    fn test(&self, text: &str) -> bool {
+        match self {
+            Self::Equals(value) => text == value,
+            Self::Matches(regex) => regex.is_match(text),
+        }
+    }
+}
+
+/// A concrete step of a path or a `has-path` assertion.
+enum Step {
+    Key(String),
+    Index(usize),
+    Each(Each, Option<(String, Text)>),
+}
+
+enum Check {
+    Present,
+    Absent,
+    Equals(String),
+    NotEquals(String),
+    HasKey(String),
+    HasPath(Vec<Step>),
+    Matches(Regex),
+    ExactKeys(HashSet<String>),
+    Contains(String),
 }
 
 pub struct StructuredMatcher {
-    path: Vec<Segment>,
-    assert: Assert,
+    path: Vec<Step>,
+    check: Check,
+}
+
+fn text_ok(text: &str) -> bool {
+    text.len() <= MAX_VALUE && !text.chars().any(char::is_control)
+}
+
+fn regex(pattern: &str, what: &str) -> Result<Regex> {
+    if pattern.is_empty() || !text_ok(pattern) {
+        return Err(format!(
+            "{what} must be 1 to {MAX_VALUE} bytes without control characters"
+        ));
+    }
+    dialect::compile(pattern)
+        .map(|compiled| compiled.regex)
+        .map_err(|err| format!("{what} {pattern:?} is not a valid Rust regex: {err}"))
+}
+
+/// Checks the length and text of every segment and compiles `where` filters.
+fn steps(path: Vec<Segment>, what: &str) -> Result<Vec<Step>> {
+    if path.len() > MAX_SEGMENTS {
+        return Err(format!("provide at most {MAX_SEGMENTS} {what} segments"));
+    }
+    path.into_iter()
+        .map(|segment| match segment {
+            Segment::Key(key) if !text_ok(&key) => Err(format!(
+                "{what} key {key:?} must be at most {MAX_VALUE} bytes without control characters"
+            )),
+            Segment::Key(key) => Ok(Step::Key(key)),
+            Segment::Index(index) => Ok(Step::Index(index)),
+            Segment::Each(each, None) => Ok(Step::Each(each, None)),
+            Segment::Each(each, Some(filter)) => {
+                if filter.key.is_empty() || !text_ok(&filter.key) {
+                    return Err(format!(
+                        "{what} where key must be 1 to {MAX_VALUE} bytes without control characters"
+                    ));
+                }
+                let test = match (filter.equals, filter.matches) {
+                    (Some(value), None) if text_ok(&value) => Text::Equals(value),
+                    (Some(_), None) => {
+                        return Err(format!(
+                            "{what} where equals must be at most {MAX_VALUE} bytes without control characters"
+                        ));
+                    }
+                    (None, Some(pattern)) => {
+                        Text::Matches(regex(&pattern, &format!("{what} where matches"))?)
+                    }
+                    _ => {
+                        return Err(format!(
+                            "a {what} where filter has exactly one of equals or matches"
+                        ));
+                    }
+                };
+                Ok(Step::Each(each, Some((filter.key, test))))
+            }
+        })
+        .collect()
 }
 
 impl Structure {
     pub fn compile(self) -> Result<StructuredMatcher> {
         let Format::Yaml = self.format;
-        if self.path.len() > MAX_SEGMENTS {
-            return Err(format!(
-                "provide at most {MAX_SEGMENTS} structure path segments"
-            ));
-        }
-        let text_ok = |text: &str| text.len() <= MAX_VALUE && !text.chars().any(char::is_control);
-        for segment in &self.path {
-            if let Segment::Key(key) = segment
-                && !text_ok(key)
-            {
-                return Err(format!(
-                    "structure path key {key:?} must be at most {MAX_VALUE} bytes without control characters"
-                ));
-            }
-        }
-        match &self.assert {
-            Assert::Equals { value } | Assert::NotEquals { value } if !text_ok(value) => {
-                return Err(format!(
+        let empty = self.path.is_empty();
+        let path = steps(self.path, "structure path")?;
+        let value = |value: String| {
+            if text_ok(&value) {
+                Ok(value)
+            } else {
+                Err(format!(
                     "structure assert value must be at most {MAX_VALUE} bytes without control characters"
-                ));
+                ))
             }
-            Assert::HasKey { key } if key.is_empty() || !text_ok(key) => {
-                return Err(format!(
+        };
+        let key = |key: String| {
+            if key.is_empty() || !text_ok(&key) {
+                Err(format!(
                     "structure assert key must be 1 to {MAX_VALUE} bytes without control characters"
-                ));
+                ))
+            } else {
+                Ok(key)
             }
-            Assert::Present {} | Assert::Absent {} if self.path.is_empty() => {
+        };
+        let check = match self.assert {
+            Assert::Present {} | Assert::Absent {} if empty => {
                 return Err("present and absent assertions need at least one path segment".into());
             }
-            _ => {}
-        }
-        Ok(StructuredMatcher {
-            path: self.path,
-            assert: self.assert,
-        })
+            Assert::Present {} => Check::Present,
+            Assert::Absent {} => Check::Absent,
+            Assert::Equals { value: v } => Check::Equals(value(v)?),
+            Assert::NotEquals { value: v } => Check::NotEquals(value(v)?),
+            Assert::Contains { value: v } => Check::Contains(value(v)?),
+            Assert::HasKey { key: k } => Check::HasKey(key(k)?),
+            Assert::HasPath { path } => {
+                if path.is_empty() {
+                    return Err("a has-path assertion needs at least one path segment".into());
+                }
+                if path
+                    .iter()
+                    .any(|segment| matches!(segment, Segment::Each(..)))
+                {
+                    return Err(
+                        "has-path segments are key or index steps; move each into the structure path"
+                            .into(),
+                    );
+                }
+                Check::HasPath(steps(path, "has-path")?)
+            }
+            Assert::Matches { pattern } => {
+                Check::Matches(regex(&pattern, "structure assert pattern")?)
+            }
+            Assert::ExactKeys { keys } => {
+                if keys.is_empty() || keys.len() > MAX_KEYS {
+                    return Err(format!(
+                        "an exact-keys assertion lists 1 to {MAX_KEYS} keys"
+                    ));
+                }
+                let mut set = HashSet::new();
+                for k in keys {
+                    let k = key(k)?;
+                    if set.contains(&k) {
+                        return Err(format!("exact-keys lists the key {k:?} twice"));
+                    }
+                    set.insert(k);
+                }
+                Check::ExactKeys(set)
+            }
+        };
+        Ok(StructuredMatcher { path, check })
     }
 }
 
@@ -178,7 +333,7 @@ impl StructuredMatcher {
         }
         let documents = parse(content)?;
         let mut spans = Vec::new();
-        if documents.is_empty() && matches!(self.assert, Assert::Present {}) {
+        if documents.is_empty() && matches!(self.check, Check::Present) {
             spans.push(Span { start: 0, end: 0 });
         }
         for document in &documents {
@@ -197,19 +352,19 @@ impl StructuredMatcher {
             at: document.root,
         }];
         let mut deepest = document.root;
-        for segment in &self.path {
+        for step in &self.path {
             let mut next = Vec::new();
             for selected in &current {
                 let node = &nodes[selected.node];
-                match (segment, &node.value) {
+                match (step, &node.value) {
                     (_, Value::Alias) => return Err(alias(node)),
-                    (Segment::Key(key), Value::Mapping(pairs)) => {
+                    (Step::Key(key), Value::Mapping(pairs)) => {
                         no_merge(nodes, pairs, node)?;
-                        if let Some(&(k, v)) = pairs.iter().find(|(k, _)| is_text(nodes, *k, key)) {
-                            next.push(Selected { node: v, at: k });
+                        if let Some(v) = lookup(nodes, pairs, key) {
+                            next.push(v);
                         }
                     }
-                    (Segment::Index(index), Value::Sequence(items)) => {
+                    (Step::Index(index), Value::Sequence(items)) => {
                         if let Some(&item) = items.get(*index) {
                             next.push(Selected {
                                 node: item,
@@ -217,15 +372,23 @@ impl StructuredMatcher {
                             });
                         }
                     }
-                    (Segment::Each(Each::Mapping), Value::Mapping(pairs)) => {
+                    (Step::Each(Each::Mapping, filter), Value::Mapping(pairs)) => {
                         no_merge(nodes, pairs, node)?;
-                        next.extend(pairs.iter().map(|&(k, v)| Selected { node: v, at: k }));
+                        for &(k, v) in pairs {
+                            if kept(nodes, v, filter)? {
+                                next.push(Selected { node: v, at: k });
+                            }
+                        }
                     }
-                    (Segment::Each(Each::Sequence), Value::Sequence(items)) => {
-                        next.extend(items.iter().map(|&item| Selected {
-                            node: item,
-                            at: item,
-                        }));
+                    (Step::Each(Each::Sequence, filter), Value::Sequence(items)) => {
+                        for &item in items {
+                            if kept(nodes, item, filter)? {
+                                next.push(Selected {
+                                    node: item,
+                                    at: item,
+                                });
+                            }
+                        }
                     }
                     _ => {}
                 }
@@ -242,43 +405,141 @@ impl StructuredMatcher {
             start: nodes[index].start,
             end: nodes[index].end,
         };
-        match &self.assert {
-            Assert::Present {} => {
-                if current.is_empty() {
-                    spans.push(span(deepest));
-                }
-            }
-            Assert::Absent {} => spans.extend(current.iter().map(|selected| span(selected.at))),
-            Assert::Equals { value } | Assert::NotEquals { value } => {
-                let want = matches!(self.assert, Assert::Equals { .. });
-                for selected in &current {
-                    let node = &nodes[selected.node];
-                    if let Value::Alias = node.value {
-                        return Err(alias(node));
-                    }
-                    if is_text(nodes, selected.node, value) != want {
-                        spans.push(span(selected.node));
-                    }
-                }
-            }
-            Assert::HasKey { key } => {
-                for selected in &current {
-                    let node = &nodes[selected.node];
-                    match &node.value {
-                        Value::Alias => return Err(alias(node)),
-                        Value::Mapping(pairs) => {
-                            no_merge(nodes, pairs, node)?;
-                            if !pairs.iter().any(|(k, _)| is_text(nodes, *k, key)) {
-                                spans.push(span(selected.at));
-                            }
-                        }
-                        _ => spans.push(span(selected.at)),
-                    }
+        // Every assertion but present reads the selected node itself, so an
+        // alias there cannot be judged.
+        if !matches!(self.check, Check::Present | Check::Absent) {
+            for selected in &current {
+                let node = &nodes[selected.node];
+                if let Value::Alias = node.value {
+                    return Err(alias(node));
                 }
             }
         }
+        for selected in &current {
+            let node = &nodes[selected.node];
+            match (&self.check, &node.value) {
+                (Check::Present, _) => {}
+                (Check::Absent, _) => spans.push(span(selected.at)),
+                (Check::Equals(value), _) => {
+                    if !is_text(nodes, selected.node, value) {
+                        spans.push(span(selected.node));
+                    }
+                }
+                (Check::NotEquals(value), _) => {
+                    if is_text(nodes, selected.node, value) {
+                        spans.push(span(selected.node));
+                    }
+                }
+                (Check::Matches(regex), Value::Scalar(text)) => {
+                    if !regex.is_match(text) {
+                        spans.push(span(selected.node));
+                    }
+                }
+                (Check::Matches(_), _) => spans.push(span(selected.node)),
+                (Check::HasKey(key), Value::Mapping(pairs)) => {
+                    no_merge(nodes, pairs, node)?;
+                    if lookup(nodes, pairs, key).is_none() {
+                        spans.push(span(selected.at));
+                    }
+                }
+                (Check::HasPath(path), _) => {
+                    if !reaches(nodes, selected.node, path)? {
+                        spans.push(span(selected.at));
+                    }
+                }
+                (Check::ExactKeys(keys), Value::Mapping(pairs)) => {
+                    no_merge(nodes, pairs, node)?;
+                    let mut seen = 0;
+                    for &(k, _) in pairs {
+                        match &nodes[k].value {
+                            Value::Scalar(text) if keys.contains(text) => seen += 1,
+                            _ => spans.push(span(k)),
+                        }
+                    }
+                    // Keys are unique in the file and in the assertion, so
+                    // fewer matches than keys means one is missing.
+                    if seen < keys.len() {
+                        spans.push(span(selected.at));
+                    }
+                }
+                (Check::Contains(value), Value::Sequence(items)) => {
+                    if !items.iter().any(|&item| is_text(nodes, item, value)) {
+                        if let Some(&item) = items
+                            .iter()
+                            .find(|&&item| matches!(nodes[item].value, Value::Alias))
+                        {
+                            return Err(alias(&nodes[item]));
+                        }
+                        spans.push(span(selected.at));
+                    }
+                }
+                (Check::HasKey(_) | Check::ExactKeys(_) | Check::Contains(_), _) => {
+                    spans.push(span(selected.at))
+                }
+            }
+        }
+        if let Check::Present = self.check
+            && current.is_empty()
+        {
+            spans.push(span(deepest));
+        }
         Ok(())
     }
+}
+
+/// The value under `key` in a mapping, selected at its key.
+fn lookup(nodes: &[Node], pairs: &[(usize, usize)], key: &str) -> Option<Selected> {
+    pairs
+        .iter()
+        .find(|(k, _)| is_text(nodes, *k, key))
+        .map(|&(k, v)| Selected { node: v, at: k })
+}
+
+/// Whether an `each` entry passes its `where` filter: a mapping whose key
+/// holds a scalar that passes the test.
+fn kept(nodes: &[Node], index: usize, filter: &Option<(String, Text)>) -> Result<bool> {
+    let Some((key, test)) = filter else {
+        return Ok(true);
+    };
+    let node = &nodes[index];
+    match &node.value {
+        Value::Alias => Err(alias(node)),
+        Value::Mapping(pairs) => {
+            no_merge(nodes, pairs, node)?;
+            let Some(selected) = lookup(nodes, pairs, key) else {
+                return Ok(false);
+            };
+            match &nodes[selected.node].value {
+                Value::Scalar(text) => Ok(test.test(text)),
+                Value::Alias => Err(alias(&nodes[selected.node])),
+                _ => Ok(false),
+            }
+        }
+        _ => Ok(false),
+    }
+}
+
+/// Whether the key and index steps of `path` all find a node from `index`.
+fn reaches(nodes: &[Node], mut index: usize, path: &[Step]) -> Result<bool> {
+    for step in path {
+        let node = &nodes[index];
+        index = match (step, &node.value) {
+            (_, Value::Alias) => return Err(alias(node)),
+            (Step::Key(key), Value::Mapping(pairs)) => {
+                no_merge(nodes, pairs, node)?;
+                match lookup(nodes, pairs, key) {
+                    Some(selected) => selected.node,
+                    None => return Ok(false),
+                }
+            }
+            (Step::Index(at), Value::Sequence(items)) => match items.get(*at) {
+                Some(&item) => item,
+                None => return Ok(false),
+            },
+            _ => return Ok(false),
+        };
+    }
+    Ok(true)
 }
 
 fn is_text(nodes: &[Node], index: usize, text: &str) -> bool {

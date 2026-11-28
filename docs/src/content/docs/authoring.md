@@ -329,7 +329,7 @@ The rewrites have limits. A negative look-behind rewrite consumes the character 
 
 ## Structured YAML rules
 
-A rule with `kind: "structured"` takes a `structure` instead of a `pattern`. Rulecheck reads each `.yml` or `.yaml` file in scope as YAML, walks an ordered `path` through every document, and applies one `assert`. Nothing in the file is executed, and aliases, merge keys and tags are not expanded. Fixtures need `content`, as text fixtures do. The cookbook has tested recipes for [a key every job must declare](../cookbook/#a-key-every-entry-must-declare) and [a forbidden value](../cookbook/#a-forbidden-yaml-value).
+A rule with `kind: "structured"` takes a `structure` instead of a `pattern`. Rulecheck reads each `.yml` or `.yaml` file in scope as YAML, walks an ordered `path` through every document, and applies one `assert`. Nothing in the file is executed, and aliases, merge keys and tags are not expanded. Fixtures need `content`, as text fixtures do. The cookbook has tested recipes for [a key every job must declare](../cookbook/#a-key-every-entry-must-declare), [a forbidden value](../cookbook/#a-forbidden-yaml-value) and [a nested setting on selected steps](../cookbook/#a-nested-setting-on-selected-steps).
 
 ```ts
 structure: {
@@ -341,32 +341,39 @@ structure: {
 
 - `format` is `"yaml"`. Any other file in scope can't be judged, so scope structured rules to `.yml` and `.yaml` files.
 - `path` lists up to 16 segments, applied in order. `{ key: "jobs" }` selects the value of the mapping key whose text is `jobs`. `{ index: 0 }` selects a zero-based sequence item. `{ each: "mapping" }` selects every value of a mapping and `{ each: "sequence" }` every item of a sequence. A segment that doesn't fit the node, such as a missing key, an index past the end, or `key` on a scalar or a sequence, selects nothing there.
+- An `each` segment can take a `where` filter that keeps only some entries: `{ each: "sequence", where: { key: "name", equals: "Deploy" } }` keeps the steps whose `name` is `Deploy`, and `where: { key: "uses", matches: "^actions/checkout@" }` keeps the steps whose `uses` matches a Rust regex. The filter reads a direct key of the entry. An entry that isn't a mapping, lacks the key, or has a mapping or a sequence under it is left out, and so are its findings. `where` belongs only to `each` segments, and it has exactly one of `equals` or `matches`.
 - `assert` is one of:
   - `{ kind: "present" }`: report a document where the path selects nothing, at the deepest node the path reached. A file with no documents, such as an empty file or one with only comments, is reported at 1:1.
   - `{ kind: "absent" }`: report each selected node, at the key that selected it.
   - `{ kind: "equals", value }`: report each selected node that isn't a scalar with that text.
   - `{ kind: "not-equals", value }`: report each selected scalar with that text.
   - `{ kind: "has-key", key }`: report each selected node that isn't a mapping with that key, at the key or item that selected it. With `each`, this checks every entry, for example that every job or every step declares a key.
+  - `{ kind: "has-path", path }`: walk `path`, a list of `{ key }` and `{ index }` segments, from each selected node on its own, and report the node at the key or item that selected it when a segment finds nothing. A missing parent and a missing leaf report the same way, and one entry that passes doesn't excuse another.
+  - `{ kind: "matches", pattern }`: report each selected node that isn't a scalar whose text matches the Rust regex `pattern`. Add `^` and `$` to match the whole text.
+  - `{ kind: "exact-keys", keys }`: report each selected node that isn't a mapping with exactly these keys, in any order. A missing key is reported at the key or item that selected the mapping, and each extra key at that key, so a mapping can have both. A key that isn't a scalar is an extra key.
+  - `{ kind: "contains", value }`: report each selected node that isn't a sequence with a scalar item of that text, at the key or item that selected it. An empty sequence is a finding.
 
-`present` and `absent` need at least one segment. `value` and `key` are up to 1024 bytes without control characters.
+`has-path`, `matches`, `exact-keys` and `contains` report a selected node of the wrong kind, such as a scalar where a mapping belongs. When the path selects nothing they report nothing, like the other assertions, so pair the rule with a `present` rule on the same path when the container itself is required.
+
+`present` and `absent` need at least one segment. `value`, `key`, `equals` and each key are up to 1024 bytes without control characters; `has-path` takes 1 to 16 segments and `exact-keys` 1 to 64 distinct keys. Regexes in `matches` and `where` are 1 to 1024 bytes of Rust regex syntax, compiled once when the policy loads with the same limits as text patterns, so an invalid pattern makes `validate`, `test` and `check` exit 2 before any file is read.
 
 Matching follows these rules:
 
-- **Missing paths.** Only `present` reports a missing path. `absent`, `equals`, `not-equals` and `has-key` report nothing when the path selects nothing, so pair them with a `present` rule when the key is required.
+- **Missing paths.** Only `present` reports a missing path. Every other assertion reports nothing when the path selects nothing, including a path whose `where` filter keeps no entry, so pair them with a `present` rule when the key is required.
 - **Multiple documents.** Each document of a `---`-separated file is checked on its own, and findings from every document are reported.
-- **Scalars.** Keys and values compare by their text after unquoting. Quoting style and tags are ignored and no type resolution happens, so `true`, `"true"` and `!!str true` all have the text `true`, and `on` stays the key `on`. A key that is itself a mapping or a sequence never matches a `key` segment.
+- **Scalars.** Keys, values, `where` filters and `matches` patterns compare by the text after unquoting. Comments are never part of a value. Quoting style and tags are ignored and no type resolution happens, so `true`, `"true"` and `!!str true` all have the text `true`, and `on` stays the key `on`. A key that is itself a mapping or a sequence never matches a `key` segment.
 - **Locations.** A finding has a one-based line and Unicode scalar column and the byte range of the node it points at, quotes included. Findings in a file come in ascending byte order, and each failing node is one finding, so `check --all-matches` and baselines count them and fixtures can use `expectAll`.
 
 A file in scope that Rulecheck can't judge makes `check` exit 2 and name the rule, file and position, in the working tree and with `--commit` alike, and `test` reports such a fixture as one that cannot be judged. That happens when:
 
 - the file isn't valid YAML, including tabs used for indentation and invalid UTF-8;
 - any mapping in the file has a duplicate key, because tools disagree on which value wins;
-- the path reaches an alias (`*name`) or looks up a key in a mapping with a `<<` merge key, because Rulecheck doesn't expand them. An alias elsewhere in the file is fine;
+- the path, a `where` filter or an assertion reaches an alias (`*name`) or looks up a key in a mapping with a `<<` merge key, because Rulecheck doesn't expand them. An alias elsewhere in the file is fine;
 - the file nests deeper than 128 levels or has more than 200,000 nodes.
 
 Files are read up to 1 MiB and count toward `--text-budget`. Parsing is a single pass over the parser's events, without recursion, and each path segment visits each selected node once. Rulecheck pins saphyr-parser 0.4.1 exactly, because a parser update can change how a file reads.
 
-Rulecheck releases from before structured rules reject a policy that uses `kind: "structured"` (exit 2). Update every evaluator that checks the repository, including the trusted base tools in CI, before you add one. JSON, TOML and HCL formats are not available yet.
+Rulecheck releases from before structured rules reject a policy that uses `kind: "structured"` (exit 2), and releases from before `where`, `has-path`, `matches`, `exact-keys` and `contains` reject a policy that uses them. Update every evaluator that checks the repository, including the trusted base tools in CI, before you add one. JSON, TOML and HCL formats are not available yet.
 
 ## Type-check rules in your repository
 

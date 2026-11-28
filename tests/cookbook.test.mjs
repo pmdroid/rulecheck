@@ -110,6 +110,10 @@ const recipes = {
     ".github/workflows/release.yml": "on: push\npermissions:\n  contents: read\njobs:\n  publish:\n    permissions:\n      contents: write\n",
   }, { ".github/workflows/release.yml": "on: push\npermissions:\n  contents: write\n" },
   ".github/workflows/release.yml:3:13: [ci/no-contents-write] Grant contents: write only to the job that needs it, or use read."),
+  "structured-yaml-steps": recipe({
+    ".github/workflows/ci.yml": "jobs:\n  build:\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          persist-credentials: false\n      - uses: actions/cache@v4\n",
+  }, { ".github/workflows/ci.yml": "jobs:\n  build:\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n      - uses: actions/cache@v4\n" },
+  ".github/workflows/ci.yml:4:9: [ci/checkout-credentials] Set with.persist-credentials: false on the checkout step."),
   "consistency-same-values": recipe({
     "docs/flags.md": "# Flags\n\n- `beta_search`: new search.\n",
     "config/flags/a.json": "{ \"beta_search\": true }\n",

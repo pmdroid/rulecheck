@@ -352,23 +352,57 @@ function checkShape(rule, fail, setNames) {
     expect(structure, "path", "structure", (value) => Array.isArray(value), "an array of path segments");
     for (const [index, segment] of structure.path.entries()) {
       const label = `structure path ${index + 1}`;
-      if (!isObject(segment) || Object.keys(segment).length !== 1) {
+      const steps = isObject(segment) ? Object.keys(segment).filter((key) => key !== "where") : [];
+      if (steps.length !== 1) {
         fail(structure.path, index, `${label} must be an object with exactly one of key, index or each`,
           'Write { key: "jobs" }, { index: 0 } or { each: "mapping" }.');
       }
-      fields(segment, label, ["key", "index", "each"], []);
+      fields(segment, label, ["key", "index", "each", "where"], []);
       expect(segment, "key", label, (value) => typeof value === "string", "a string");
       expect(segment, "index", label, (value) => Number.isInteger(value) && value >= 0, "a zero-based integer");
       expect(segment, "each", label, (value) => ["mapping", "sequence"].includes(value), '"mapping" or "sequence"');
+      if (Object.hasOwn(segment, "where")) {
+        if (!Object.hasOwn(segment, "each")) {
+          fail(segment, "where", `${label} where belongs to an each segment`,
+            'Write { each: "sequence", where: { key: "name", equals: "..." } }.');
+        }
+        expect(segment, "where", label, isObject, "an object");
+        const filter = segment.where;
+        const test = Object.keys(filter).filter((key) => key === "equals" || key === "matches");
+        fields(filter, `the ${label} where`, ["key", "equals", "matches"], ["key"]);
+        if (test.length !== 1) {
+          fail(segment, "where", `${label} where must have exactly one of equals or matches`,
+            'Write { key: "name", equals: "..." } or { key: "name", matches: "^..." }.');
+        }
+        for (const key of ["key", "equals", "matches"]) {
+          expect(filter, key, `${label} where`, (value) => typeof value === "string", "a string");
+        }
+      }
     }
     expect(structure, "assert", "structure", isObject, "an assertion object");
     const assert = structure.assert;
-    const kinds = { present: [], absent: [], equals: ["value"], "not-equals": ["value"], "has-key": ["key"] };
+    const kinds = {
+      present: [], absent: [], equals: ["value"], "not-equals": ["value"], "has-key": ["key"],
+      "has-path": ["path"], matches: ["pattern"], "exact-keys": ["keys"], contains: ["value"],
+    };
     expect(assert, "kind", "structure assert", (value) => Object.hasOwn(kinds, value),
-      '"present", "absent", "equals", "not-equals" or "has-key"');
+      '"present", "absent", "equals", "not-equals", "has-key", "has-path", "matches", "exact-keys" or "contains"');
     fields(assert, "the structure assert", ["kind", ...(kinds[assert.kind] ?? [])], ["kind", ...(kinds[assert.kind] ?? [])]);
     expect(assert, "value", "structure assert", (value) => typeof value === "string", "a string");
     expect(assert, "key", "structure assert", (value) => typeof value === "string", "a string");
+    expect(assert, "pattern", "structure assert", (value) => typeof value === "string", "a regex string");
+    expect(assert, "keys", "structure assert", isStrings, "an array of strings");
+    expect(assert, "path", "structure assert", (value) => Array.isArray(value), "an array of key or index segments");
+    for (const [index, segment] of (Array.isArray(assert.path) ? assert.path : []).entries()) {
+      const label = `has-path segment ${index + 1}`;
+      if (!isObject(segment) || Object.keys(segment).length !== 1) {
+        fail(assert.path, index, `${label} must be an object with exactly one of key or index`,
+          'Write { key: "with" } or { index: 0 }.');
+      }
+      fields(segment, label, ["key", "index"], []);
+      expect(segment, "key", label, (value) => typeof value === "string", "a string");
+      expect(segment, "index", label, (value) => Number.isInteger(value) && value >= 0, "a zero-based integer");
+    }
   }
   if (rule.kind !== "text" && Object.hasOwn(rule, "requires")) {
     fail(rule, "requires", `${syntax ? "Syntax" : structured ? "Structured" : consistency ? "Consistency" : "Forbidden-path"} rules have no requires`,
