@@ -174,16 +174,27 @@ export type Structure = YamlStructure | JsonStructure;
  *   `take: "key"` takes the mapping key that selected each node, so the path ends in a `key` or
  *   `each: "mapping"` segment; `take: "value"` takes each selected scalar's text. A file that
  *   does not parse, or a selected mapping or sequence where a scalar is taken, cannot be judged.
+ * - `from: "json"` walks a structure path in a .json file read as strict JSON, like a
+ *   {@link JsonStructure}. `take: "key"` takes mapping keys and `take: "value"` takes JSON
+ *   strings, both exactly as decoded and never trimmed. `where` keeps JSON types.
+ *
+ * Values from every extract compare as text. A YAML scalar is untyped text, so YAML `true` is the
+ * text "true". A JSON extract never turns a boolean, null or number into text: selecting one,
+ * or an empty or whitespace-padded string, cannot be judged. A missing key selects nothing,
+ * which is not null. A JSON extract with `subset` proves that a key or string is present, not
+ * what any other field under that key holds.
  */
 export type ConsistencyExtract =
   | string
   | { from: "path"; pattern: string }
-  | { from: "yaml"; path: readonly StructurePathSegment[]; take: "key" | "value" };
+  | { from: "yaml"; path: readonly StructurePathSegment[]; take: "key" | "value" }
+  | { from: "json"; path: readonly JsonStructurePathSegment[]; take: "key" | "value" };
 
 /**
  * One named scope of a consistency rule: files inside the rule's `paths` that also match these
- * `paths` and no `exclude` glob. Values are trimmed of surrounding whitespace, empty values are
- * dropped and a repeated value counts once.
+ * `paths` and no `exclude` glob. Regex, path and YAML values are trimmed of surrounding
+ * whitespace and empty ones are dropped; JSON values are taken as decoded. A repeated value
+ * counts once.
  */
 export interface ConsistencyScope {
   /** Lowercase letters, digits, hyphens and slashes; shown in findings. */

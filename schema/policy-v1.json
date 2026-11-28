@@ -407,7 +407,7 @@
       "oneOf": [{ "required": ["key"] }, { "required": ["index"] }]
     },
     "consistency": {
-      "description": "Consistency rules only. Each scope selects files inside the rule's paths, exclude and excludeSets, and extract takes values from each of them: a regex string captures one value per match in the file's text, from path captures one value from the file's repository-relative path, and from yaml takes the keys or scalar values a structure path selects. A value is trimmed of surrounding whitespace, an empty value is dropped and a repeated value counts once. A scope extracts at most 10000 values of at most 1024 bytes. same-values reports each value found in one scope but not the other, at its first occurrence. subset reports each value of left that right lacks, at its first occurrence, and allows extra values on the right. path-exists reports each reference that does not resolve to a regular file of the rule's inventory; a reference resolves lexically from the repository root or from the referencing file's directory, and one that is absolute, contains a backslash, control character, empty segment or .git, or climbs above the root is reported as escaping the repository. A scope with no file, a symlink or submodule in the rule's scope, a file in a from path scope that its pattern does not match, and a from yaml file that does not parse or whose path selects a node with no text to take exit 2.",
+      "description": "Consistency rules only. Each scope selects files inside the rule's paths, exclude and excludeSets, and extract takes values from each of them: a regex string captures one value per match in the file's text, from path captures one value from the file's repository-relative path, from yaml takes the keys or scalar values a structure path selects, and from json takes the keys or JSON strings a structure path selects in strict JSON. Values compare as text: YAML scalars are untyped text, and a JSON boolean, null or number is never turned into text. A regex, path or YAML value is trimmed of surrounding whitespace, an empty value is dropped and a repeated value counts once. A scope extracts at most 10000 values of at most 1024 bytes. same-values reports each value found in one scope but not the other, at its first occurrence. subset reports each value of left that right lacks, at its first occurrence, and allows extra values on the right. path-exists reports each reference that does not resolve to a regular file of the rule's inventory; a reference resolves lexically from the repository root or from the referencing file's directory, and one that is absolute, contains a backslash, control character, empty segment or .git, or climbs above the root is reported as escaping the repository. A scope with no file, a symlink or submodule in the rule's scope, a file in a from path scope that its pattern does not match, a from yaml or from json file that does not parse or whose path selects a node with no text to take, and a from json path that selects a boolean, null, number, or an empty or whitespace-padded string exit 2.",
       "type": "object",
       "required": ["form"],
       "oneOf": [
@@ -490,6 +490,21 @@
                     "$ref": "#/$defs/structurePathSegment",
                     "properties": { "where": { "properties": { "equals": { "type": "string" } } } }
                   }
+                },
+                "take": { "enum": ["key", "value"] }
+              }
+            },
+            {
+              "description": "A structure path walked in one .json file read as strict RFC 8259 JSON (no comments or trailing commas). take key takes the mapping key that selected each node, so the path ends in a key or each mapping segment; take value takes each selected JSON string. Keys and strings are compared exactly as decoded, without trimming. where equals keeps JSON types. A selected boolean, null or number, and an empty or whitespace-padded string, cannot be judged: values are compared as text and Rulecheck does not coerce them.",
+              "type": "object",
+              "required": ["from", "path", "take"],
+              "additionalProperties": false,
+              "properties": {
+                "from": { "const": "json" },
+                "path": {
+                  "type": "array",
+                  "maxItems": 16,
+                  "items": { "$ref": "#/$defs/structurePathSegment" }
                 },
                 "take": { "enum": ["key", "value"] }
               }

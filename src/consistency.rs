@@ -12,8 +12,15 @@
 //!
 //! A scope extracts with a regex over each file's text, a regex over each
 //! file's repository-relative path (`from: "path"`), or a structure path over
-//! each file's YAML (`from: "yaml"`, taking the selected keys or scalar
-//! values). Nothing else is joined, no snippet is evaluated and no repository code
+//! each file's YAML (`from: "yaml"`) or strict JSON (`from: "json"`), taking
+//! the selected keys or scalar values.
+//!
+//! Every value is compared as text, so the cross-format value policy is: a
+//! regex capture, a path capture and a YAML scalar (untyped, after unquoting)
+//! give their text; a JSON extract gives only mapping keys and JSON strings,
+//! as decoded, and a selected JSON boolean, null or number cannot be judged
+//! instead of being turned into text. A missing key selects nothing, which is
+//! not the same as a null value. Nothing else is joined, no snippet is evaluated and no repository code
 //! runs. Every input is bounded, and findings depend only on the inventory
 //! paths and file contents, so a working-tree check and an exact-commit check
 //! of the same files report the same findings.
@@ -69,6 +76,7 @@ enum ExtractSpec {
 enum Tagged {
     Path { pattern: String },
     Yaml(ExtractSource),
+    Json(ExtractSource),
 }
 
 impl<'de> Deserialize<'de> for ExtractSpec {
@@ -82,7 +90,7 @@ impl<'de> Deserialize<'de> for ExtractSpec {
                 .map(Self::Tagged)
                 .map_err(|err| D::Error::custom(format!("extract: {err}"))),
             _ => Err(D::Error::custom(
-                "extract must be a regex string, or an object with from: \"path\" or \"yaml\"",
+                "extract must be a regex string, or an object with from: \"path\", \"yaml\" or \"json\"",
             )),
         }
     }
@@ -95,8 +103,8 @@ enum Extract {
     /// A regex over the repository-relative path; it must match every file
     /// in the scope, and its capture group is the value.
     Path(Regex),
-    /// A structure path over the file's YAML.
-    Yaml(Extractor),
+    /// A structure path over the file's YAML or strict JSON.
+    Structured(Extractor),
 }
 
 /// What a `path-exists` reference is relative to: the repository root, or the
@@ -206,9 +214,14 @@ impl ScopeSource {
             ExtractSpec::Tagged(Tagged::Path { pattern }) => {
                 Extract::Path(capture(&pattern, "extract path pattern").map_err(context)?)
             }
-            ExtractSpec::Tagged(Tagged::Yaml(source)) => Extract::Yaml(
+            ExtractSpec::Tagged(Tagged::Yaml(source)) => Extract::Structured(
                 source
                     .compile()
+                    .map_err(|err| context(format!("extract: {err}")))?,
+            ),
+            ExtractSpec::Tagged(Tagged::Json(source)) => Extract::Structured(
+                source
+                    .compile_json()
                     .map_err(|err| context(format!("extract: {err}")))?,
             ),
         };
@@ -233,7 +246,7 @@ impl Scope {
     }
 
     /// Every raw value of one file with its byte range: the capture group's
-    /// for a text regex, the node's for YAML, and an empty range at the start
+    /// for a text regex, the node's for YAML or JSON, and an empty range at the start
     /// of the file for a path.
     fn values(&self, path: &str, content: Option<&str>) -> Result<Vec<(String, Span)>> {
         let content = || {
@@ -268,7 +281,7 @@ impl Scope {
                 };
                 vec![(group.as_str().to_owned(), Span { start: 0, end: 0 })]
             }
-            Extract::Yaml(extractor) => extractor
+            Extract::Structured(extractor) => extractor
                 .extract(path, content()?)
                 .map_err(|err| format!("{path}: scope {:?}: {err}", self.name))?,
         })
@@ -344,7 +357,8 @@ impl<'r> Accumulator<'r> {
                     continue;
                 }
                 // A text capture points at the trimmed value itself; a YAML
-                // node or a path keeps its own range.
+                // or JSON node or a path keeps its own range. A JSON value is
+                // never padded: its extractor refuses one that would be.
                 let (start, end) = match scope.extract {
                     Extract::Text(_) => {
                         let start = range.start + (text.len() - text.trim_start().len());

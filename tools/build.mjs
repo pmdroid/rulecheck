@@ -366,17 +366,17 @@ function checkShape(rule, fail, setNames) {
       expect(scope, "paths", label, isStrings, "an array of glob strings");
       expect(scope, "exclude", label, isStrings, "an array of glob strings");
       expect(scope, "extract", label, (value) => typeof value === "string" || isObject(value),
-        'a regex string, or an object { from: "path", pattern } or { from: "yaml", path, take }');
+        'a regex string, or an object { from: "path", pattern }, { from: "yaml", path, take } or { from: "json", path, take }');
       if (isObject(scope.extract)) {
         const extract = scope.extract;
         const extractLabel = `${label} extract`;
-        expect(extract, "from", extractLabel, (value) => ["path", "yaml"].includes(value), '"path" or "yaml"');
+        expect(extract, "from", extractLabel, (value) => ["path", "yaml", "json"].includes(value), '"path", "yaml" or "json"');
         const keys = extract.from === "path" ? ["from", "pattern"] : ["from", "path", "take"];
         fields(extract, `the ${extractLabel}`, keys, keys);
         expect(extract, "pattern", extractLabel, (value) => typeof value === "string", "a regex string");
         expect(extract, "take", extractLabel, (value) => ["key", "value"].includes(value), '"key" or "value"');
         expect(extract, "path", extractLabel, (value) => Array.isArray(value), "an array of path segments");
-        if (Array.isArray(extract.path)) pathSegments(extract.path, `${extractLabel} path`);
+        if (Array.isArray(extract.path)) pathSegments(extract.path, `${extractLabel} path`, extract.from === "json");
       }
     }
   }
