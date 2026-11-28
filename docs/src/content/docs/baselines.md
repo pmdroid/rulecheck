@@ -45,7 +45,8 @@ A baseline is recorded only from a complete scan. In each of these cases `baseli
 - The scan stops at the [text budget](../cli/#scan-budget).
 - A text rule matches no files.
 - The scan finds more than 10,000 findings in total.
-- A syntax rule has a finding. Syntax rules [don't count matches](../cli/#every-match), so their findings can't be recorded. Fix them or narrow the rule's scope. A syntax rule with no findings is fine, and gets no entry.
+- A file in a syntax rule's scope doesn't parse.
+- A syntax rule without `selector.matches: "all"` has a finding. Such a rule [isn't counted](../cli/#counted-syntax-rules), so its findings can't be recorded. Opt the rule in to [counting](../authoring/#counting-syntax-nodes), fix the findings, or narrow the rule's scope. A rule like that with no findings is fine, and gets no entry.
 
 The other options are the same as for `check`: `--root`, `--commit`, `--untracked`, `--id-prefix` and `--text-budget`.
 
@@ -76,7 +77,7 @@ src/a.ts: [source/no-todo] 3 findings, baseline allows 2
 
 A count can't say which of the three findings is new, so all three are listed. Findings within their allowance are not printed.
 
-Syntax rules have no allowance in a baseline check. Any syntax finding fails, at its first match in each file, as in a normal check.
+A syntax rule with `selector.matches: "all"` is counted like a text rule: each selected node is one finding, and the check compares the node count per path. Other syntax rules have no allowance in a baseline check. Any of their findings fails, at its first match in each file, as in a normal check.
 
 A partial scan is never compared. When the scan stops at the text budget, the check exits 2 with its partial findings, as it would without a baseline.
 
@@ -111,7 +112,7 @@ None of these grants an allowance automatically:
 - **Renamed or moved files.** The baseline doesn't follow renames. A moved file's findings are at a new path with no allowance, so the check fails, and the old path's entry has 0 findings left. A pull request can't move the allowance with the file, because `base-check` uses the base commit's baseline. Fix the findings in the moved file before or while moving it. Otherwise only a later [baseline-only pull request](#raising-an-allowance) can record the new path.
 - **Removed rules.** A rule no longer in the policy is not checked. Its entry is stale. A normal check prints a note, and `--strict-baseline` fails until you regenerate the baseline.
 - **Renamed rule IDs.** Renaming is a removal plus a new rule. The new ID has no allowance, and the old ID's entry is stale.
-- **Changed match semantics.** Each entry records a `matcher` digest of the rule's `kind`, `pattern`, `requires` and `selector`. If those change, the old counts no longer describe the rule, so the check exits 2 and names the rule. Regenerate that rule's entry in a reviewed pull request. Changes to the rule's paths, `exclude`, `excludeSets` or the sets it names, `skipIfContent`, remediation, message, provenance or fixtures don't change what matches inside a file, so they keep the digest. A set or a content skip only takes whole files out of scope. A file that enters a wider scope has no allowance. A file that leaves the scope leaves a stale count that strict mode asks you to remove.
+- **Changed match semantics.** Each entry records a `matcher` digest of the rule's `kind`, `pattern`, `requires` and `selector`, including `selector.matches`. If those change, the old counts no longer describe the rule, so the check exits 2 and names the rule. Regenerate that rule's entry in a reviewed pull request. Changes to the rule's paths, `exclude`, `excludeSets` or the sets it names, `skipIfContent`, remediation, message, provenance or fixtures don't change what matches inside a file, so they keep the digest. A set or a content skip only takes whole files out of scope. A file that enters a wider scope has no allowance. A file that leaves the scope leaves a stale count that strict mode asks you to remove.
 - **Rulecheck releases.** The digest also covers a counting version. A release that changes how matches are counted changes every digest, so existing baselines fail closed until they are regenerated.
 
 ## Invalid input fails closed
@@ -123,7 +124,7 @@ None of these grants an allowance automatically:
 - `baselineVersion` isn't 1 or `matches` isn't `"all"`.
 - A rule ID is invalid, a path isn't normalized (for example `./src/a.ts`, `src/../a.ts` or a backslash), a count is 0 or above 10,000, or a rule lists no paths.
 - The file isn't in canonical form, or has duplicate keys.
-- An entry's `matcher` digest doesn't match the rule, or the entry is for a syntax rule.
+- An entry's `matcher` digest doesn't match the rule, or the entry is for a syntax rule without `selector.matches: "all"`.
 
 ## In exact-commit CI
 
