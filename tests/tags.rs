@@ -25,7 +25,9 @@ fn cli(args: &[&str], policy: &[u8], root: &Path) -> Output {
         .stderr(Stdio::piped())
         .spawn()
         .expect("run rulecheck");
-    child.stdin.take().unwrap().write_all(policy).unwrap();
+    // A usage error exits before reading stdin, so a broken pipe is expected
+    // there; the exit code and output are still checked.
+    let _ = child.stdin.take().unwrap().write_all(policy);
     child.wait_with_output().unwrap()
 }
 
