@@ -114,6 +114,11 @@ const recipes = {
     ".github/workflows/ci.yml": "jobs:\n  build:\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          persist-credentials: false\n      - uses: actions/cache@v4\n",
   }, { ".github/workflows/ci.yml": "jobs:\n  build:\n    steps:\n      - uses: actions/checkout@v4\n        with:\n          fetch-depth: 0\n      - uses: actions/cache@v4\n" },
   ".github/workflows/ci.yml:4:9: [ci/checkout-credentials] Set with.persist-credentials: false on the checkout step."),
+  "structured-yaml-placeholder": recipe({
+    "deploy/prod.yml": "services:\n  api:\n    database-url: postgres://app@db/api # was CHANGE_ME\n    notes: replace CHANGE_ME\n",
+    "config/template.yml": "services:\n  api:\n    database-url: postgres://CHANGE_ME@db/api\n",
+  }, { "deploy/prod.yml": "services:\n  api:\n    database-url: \"postgres://CHANGE_ME@db/api\"\n" },
+  "deploy/prod.yml:3:31: [config/no-placeholder-url] Set database-url to the service's real connection string."),
   "structured-json": recipe({
     "packages/ui/package.json": "{\n  \"name\": \"@acme/ui\",\n  \"private\": true\n}\n",
     "package.json": "{ \"private\": \"no\" }\n",
