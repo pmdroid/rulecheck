@@ -248,7 +248,7 @@ How a message renders:
 `message` does not change what matches. Fixtures, `expectAll` and the baseline matcher digest are the same with or without it. Rules without `message` produce exactly the output they did before. Rulecheck releases from before `message` reject a policy that uses it as an unknown field (exit 2), so update every evaluator that checks the repository, including the trusted base tools in CI, before you add one.
 ## Consistency rules
 
-A rule with `kind: "consistency"` takes a `consistency` block instead of a `pattern` or `selector` and relates files of its inventory (`paths`, `exclude` and `excludeSets`) to each other. `form: "same-values"` compares the values that two named scopes, `left` and `right`, extract. `form: "subset"` takes the same two scopes and reports only the values of `left` that `right` lacks. `form: "path-exists"` checks that every reference a `source` scope extracts names a regular file of the inventory, resolved from the repository root (`base: "root"`) or the referencing file's directory (`base: "file"`). Each scope has a `name`, its own `paths` and optional `exclude` inside the inventory, and an `extract`: a regex over the file's text with exactly one capture group, `{ from: "path", pattern }` for a capture from the file's repository-relative path, or `{ from: "yaml", path, take: "key" | "value" }` for the keys or scalar values a [structure path](#structured-yaml-rules) selects. Any form takes any extract. The cookbook shows [each form](../cookbook/#keep-two-files-in-step) with its normalization, traversal and limit rules, and [the `subset` recipe](../cookbook/#every-entry-needs-an-inventory-key) shows path and YAML extracts.
+A rule with `kind: "consistency"` takes a `consistency` block instead of a `pattern` or `selector` and relates files of its inventory (`paths`, `exclude` and `excludeSets`) to each other. `form: "same-values"` compares the values that two named scopes, `left` and `right`, extract. `form: "subset"` takes the same two scopes and reports only the values of `left` that `right` lacks. `form: "path-exists"` checks that every reference a `source` scope extracts names a regular file of the inventory, resolved from the repository root (`base: "root"`) or the referencing file's directory (`base: "file"`). Each scope has a `name`, its own `paths` and optional `exclude` inside the inventory, and an `extract`: a regex over the file's text with exactly one capture group, `{ from: "path", pattern }` for a capture from the file's repository-relative path, `{ from: "yaml", path, take: "key" | "value" }` for the keys or scalar values a [structure path](#structured-yaml-rules) selects, or `{ from: "json", path, take: "key" | "value" }` for the keys or strings it selects in [strict JSON](#json-extracts). Any form takes any extract. The cookbook shows [each form](../cookbook/#keep-two-files-in-step) with its normalization, traversal and limit rules, [the `subset` recipe](../cookbook/#every-entry-needs-an-inventory-key) shows path and YAML extracts, and [a JSON registry recipe](../cookbook/#every-entry-needs-a-json-key) shows a JSON extract.
 
 Fixtures for consistency rules list a synthetic inventory instead of one file:
 
@@ -264,7 +264,41 @@ fixtures: [
 ],
 ```
 
-Files in a scope that reads text or YAML need `content`; files in a `from: "path"` scope and other files only need a `path`. `expectFindings` lists every finding as `{ path, line, column }`, ordered by path, then location. A fixture in which a scope matches no file fails, because the check could not judge it either. The baseline `matcher` digest includes the `consistency` block. Releases from before consistency rules reject `kind: "consistency"` (exit 2), so update every evaluator that checks the repository, including the trusted base tools in CI, before you add one.
+Files in a scope that reads text, YAML or JSON need `content`; files in a `from: "path"` scope and other files only need a `path`. `expectFindings` lists every finding as `{ path, line, column }`, ordered by path, then location. A fixture in which a scope matches no file fails, because the check could not judge it either. The baseline `matcher` digest includes the `consistency` block. Releases from before consistency rules reject `kind: "consistency"` (exit 2), and releases from before JSON extracts reject `from: "json"` the same way, so update every evaluator that checks the repository, including the trusted base tools in CI, before you add one.
+
+### JSON extracts
+
+A `from: "json"` scope reads each of its files as [strict JSON](#structured-json-rules), with the same parser, limits and failure cases as a `format: "json"` structured rule, and walks `path` with the same segments. `take: "key"` takes the object member keys that selected each node, so the path ends in a `key` or `each: "mapping"` segment. `take: "value"` takes each selected JSON string.
+
+```ts
+extract: { from: "json", path: [{ key: "services" }, { each: "mapping" }], take: "key" }
+```
+
+Every extract gives text, and consistency compares text byte for byte. The cross-format value policy keeps the existing comparisons and refuses anything that would need a conversion:
+
+| Source | Values it gives |
+| --- | --- |
+| Regex over text, `from: "path"` | The capture, trimmed; an empty capture is dropped. |
+| `from: "yaml"` | A scalar's text after unquoting, trimmed. YAML scalars are untyped here, so `true`, `"true"` and `'true'` are all the text `true`. |
+| `from: "json"`, `take: "key"` | Each member key, decoded (`"sea\u0072ch"` is `search`), not trimmed. |
+| `from: "json"`, `take: "value"` | Each selected JSON string, decoded, not trimmed. |
+
+A JSON extract makes `check` exit 2, in the working tree and with `--commit` alike, instead of comparing when:
+
+- the path selects a boolean, `null` or a number with `take: "value"`. Rulecheck doesn't turn them into text, so JSON `true` never equals the string `"true"` or a YAML `true`, and `1.0` never equals `"1"`. Select strings or keys instead;
+- the path selects an object or array where a value is taken;
+- a taken key or string is empty or has surrounding whitespace. Other extracts trim, so `" search"` would otherwise silently become `search`;
+- the file can't be judged as strict JSON: malformed input, comments (JSONC), a duplicate key after decoding, too deep or too large, or a name that doesn't end in `.json`.
+
+**Missing and `null` differ.** A member that is missing selects nothing and adds no value. A member set to `null` still has its key, so `take: "key"` takes it, but `take: "value"` on it exits 2. `where` filters keep JSON types, as in structured JSON rules: `{ key: "enabled", equals: true }` keeps only entries whose `enabled` is the boolean `true`, not the string `"true"`. A `from: "yaml"` scope still takes string `equals` values only.
+
+**A JSON extract with `subset` proves key membership, not field values.** `subset` checks that each left value appears somewhere in the right scope. It doesn't check what the member under that key holds, and it can't derive an expected value from a key. Take a package `exports` map whose convention is that every `src/<name>.ts` has an entry `"./<name>": "./src/<name>.ts"`. That convention is only partly covered:
+
+- Membership is covered only when the extracted texts are already equal. A path capture gives `button` and the key is `./button`. Rulecheck has no capture substitution, so it can't add the `./`.
+- A `path-exists` rule over `take: "value"` can check that every export target names a file in the inventory.
+- No rule checks that the target under `./button` is `./src/button.ts`, because that needs a join between a key and its value. Consistency rules don't join, and derived expected values are out of scope.
+
+Pair the extract with a [structured JSON rule](#structured-json-rules) when a member must hold a fixed value.
 
 ## Syntax rules
 
@@ -426,7 +460,7 @@ A file in scope that Rulecheck can't judge makes `check` exit 2 and name the rul
 - the file nests deeper than 128 levels or has more than 200,000 values;
 - the file's name doesn't end in `.json`. A `.jsonc` file, or a `.JSON` file (paths are case-sensitive), can't be judged, so scope JSON rules to `.json` files.
 
-Files are read up to 1 MiB and count toward `--text-budget`. serde_json 1 validates the whole file first and decodes every string; Rulecheck then makes one forward pass over the valid text to record each value's position, without recursion. JSON Schema, numeric comparison and consistency extracts from JSON are not available yet.
+Files are read up to 1 MiB and count toward `--text-budget`. serde_json 1 validates the whole file first and decodes every string; Rulecheck then makes one forward pass over the valid text to record each value's position, without recursion. Consistency rules can take keys and strings from JSON with a [JSON extract](#json-extracts). JSON Schema and numeric comparison are not available yet.
 
 Releases from before JSON support reject a policy with `format: "json"` (exit 2), so update every evaluator that checks the repository, including the trusted base tools in CI, before you add one.
 

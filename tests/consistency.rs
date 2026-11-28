@@ -585,8 +585,8 @@ fn invalid_extracts_are_refused_by_schema_and_loader() {
         ),
         (
             "left",
-            json!({ "from": "json", "pattern": "^(.*)$" }),
-            "unknown variant `json`",
+            json!({ "from": "toml", "pattern": "^(.*)$" }),
+            "unknown variant `toml`",
         ),
         (
             "left",

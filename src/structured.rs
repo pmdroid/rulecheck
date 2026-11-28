@@ -353,8 +353,8 @@ impl Structure {
     }
 }
 
-/// A consistency scope's YAML extract as written: a structure path and which
-/// text of each selected node becomes a value.
+/// A consistency scope's YAML or JSON extract as written: a structure path
+/// and which text of each selected node becomes a value.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ExtractSource {
@@ -371,14 +371,36 @@ enum Take {
     Value,
 }
 
-/// A compiled YAML extract.
+/// A compiled YAML or JSON extract.
 pub struct Extractor {
+    format: Format,
     path: Vec<Step>,
     take: Take,
 }
 
+/// The JSON type of a scalar that a consistency value cannot come from.
+fn untaken(kind: Type) -> Option<&'static str> {
+    match kind {
+        Type::Plain | Type::String => None,
+        Type::Boolean(_) => Some("a boolean"),
+        Type::Null => Some("null"),
+        Type::Number => Some("a number"),
+    }
+}
+
 impl ExtractSource {
+    /// Compiles a `from: "yaml"` extract.
     pub fn compile(self) -> Result<Extractor> {
+        self.compile_as(Format::Yaml)
+    }
+
+    /// Compiles a `from: "json"` extract. Its `where` filters keep JSON
+    /// types, like a structured JSON rule's.
+    pub fn compile_json(self) -> Result<Extractor> {
+        self.compile_as(Format::Json)
+    }
+
+    fn compile_as(self, format: Format) -> Result<Extractor> {
         if let Take::Key = self.take
             && !matches!(
                 self.path.last(),
@@ -391,7 +413,8 @@ impl ExtractSource {
             );
         }
         Ok(Extractor {
-            path: steps(self.path, Format::Yaml, "extract path")?,
+            format,
+            path: steps(self.path, format, "extract path")?,
             take: self.take,
         })
     }
@@ -401,14 +424,32 @@ impl Extractor {
     /// Every extracted text and the byte range of the node it came from, in
     /// document order. A file that cannot be parsed, or a selected node that
     /// has no text to take, cannot be judged.
+    ///
+    /// Values are compared as text with values of any other extract, so a
+    /// JSON extract takes only keys and JSON strings, exactly as decoded. A
+    /// selected boolean, null or number, and a string that is empty or has
+    /// surrounding whitespace (which other extracts trim), cannot be judged
+    /// rather than being turned into text.
     pub fn extract(&self, path: &str, content: &str) -> Result<Vec<(String, Span)>> {
-        if !(path.ends_with(".yml") || path.ends_with(".yaml")) {
-            return Err(
-                "yaml extracts apply to .yml and .yaml files; narrow the scope's paths".into(),
-            );
+        if !self.format.applies(path) {
+            return Err(match self.format {
+                Format::Yaml => {
+                    "yaml extracts apply to .yml and .yaml files; narrow the scope's paths"
+                }
+                Format::Json => "json extracts apply to .json files; narrow the scope's paths",
+            }
+            .into());
         }
+        let documents = match self.format {
+            Format::Yaml => parse(content)?,
+            Format::Json => parse_json(content)?,
+        };
+        let what = match self.take {
+            Take::Key => "key",
+            Take::Value => "value",
+        };
         let mut values = Vec::new();
-        for document in &parse(content)? {
+        for document in &documents {
             let nodes = &document.nodes;
             for selected in select(document, &self.path)?.0 {
                 let index = match self.take {
@@ -417,6 +458,26 @@ impl Extractor {
                 };
                 let node = &nodes[index];
                 match &node.value {
+                    Value::Scalar(_, kind) if untaken(*kind).is_some() => {
+                        let kind = untaken(*kind).unwrap_or_default();
+                        return Err(format!(
+                            "the extract path selects {} at {}:{} where a JSON string {what} is \
+                             taken; Rulecheck compares extracted values as text and does not \
+                             turn JSON booleans, null or numbers into text, so select strings \
+                             or keys",
+                            kind, node.line, node.column
+                        ));
+                    }
+                    Value::Scalar(text, Type::String) if text.is_empty() || text.trim() != text => {
+                        return Err(format!(
+                            "the extract path selects the JSON string \"{}\" at {}:{}, which is \
+                             empty or has surrounding whitespace; JSON values compare exactly as \
+                             decoded and are not trimmed, so fix the {what} or narrow the path",
+                            crate::message::shown(text),
+                            node.line,
+                            node.column
+                        ));
+                    }
                     Value::Scalar(text, _) => values.push((
                         text.clone(),
                         Span {
@@ -429,10 +490,6 @@ impl Extractor {
                         let kind = match value {
                             Value::Sequence(_) => "a sequence",
                             _ => "a mapping",
-                        };
-                        let what = match self.take {
-                            Take::Key => "key",
-                            Take::Value => "value",
                         };
                         return Err(format!(
                             "the extract path selects {kind} at {}:{} where a scalar {what} is \

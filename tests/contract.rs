@@ -609,6 +609,7 @@ fn schema_sdk_and_evaluator_accept_the_same_rule_fields() {
         "extract: ConsistencyExtract;",
         "{ from: \"path\"; pattern: string }",
         "{ from: \"yaml\"; path: readonly StructurePathSegment[]; take: \"key\" | \"value\" }",
+        "{ from: \"json\"; path: readonly JsonStructurePathSegment[]; take: \"key\" | \"value\" }",
         "{ form: \"path-exists\"; source: ConsistencyScope; base: \"root\" | \"file\" }",
         "files: readonly { path: string; content?: string }[];",
         "expectFindings: readonly { path: string; line: number; column: number }[];",

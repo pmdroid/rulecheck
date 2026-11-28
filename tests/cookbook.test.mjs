@@ -151,6 +151,12 @@ const recipes = {
   }, { "features/billing/definition.yml": "owner: billing-team\n" },
   "features/billing/definition.yml:1:1: [features/listed-in-inventory] \"billing\" is in defined but not in inventory. "
     + "List the feature under features in config/features.yml."),
+  "consistency-json": recipe({
+    "services/search/service.yml": "owner: search-team\n",
+    "config/services.json": "{ \"services\": { \"search\": {}, \"legacy-cron\": {} } }\n",
+  }, { "services/billing/service.yml": "owner: billing-team\n" },
+  "services/billing/service.yml:1:1: [services/registered] \"billing\" is in defined but not in registry. "
+    + "Register the service under services in config/services.json."),
   "consistency-path-exists": recipe({
     "assets/manifest.txt": "file: icons/logo.svg\n",
     "assets/icons/logo.svg": "<svg/>\n",
