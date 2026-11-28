@@ -541,3 +541,382 @@ fn bash_constructs_the_grammar_reads_differently_cannot_be_judged() {
         "{stderr}"
     );
 }
+
+/// A text rule on `paths` that skips matches in `contexts` of `language`.
+fn scoped(language: &str, paths: &str, pattern: &str, contexts: Value) -> Vec<u8> {
+    policy(&[json!({
+        "id": "source/no-call", "kind": "text", "paths": [paths],
+        "pattern": { "kind": "literal", "value": pattern },
+        "ignoreInside": { "language": language, "contexts": contexts },
+        "remediation": REMEDIATION,
+        "fixtures": [{ "path": "x", "content": "", "expect": null }]
+    })])
+}
+
+/// `stderr` of a check that cannot classify a match, in the working tree and
+/// at the exact commit.
+fn unclassified(root: &Path, policy: &[u8], path: &str, message: &str) {
+    let sha = commit(root);
+    for args in [
+        vec!["check"],
+        vec!["check", "--all-matches", "--commit", &sha],
+    ] {
+        let (stdout, stderr) = run(cli(&args, policy, root), 2);
+        assert_eq!(stdout, "");
+        assert!(
+            stderr.contains(&format!("[source/no-call] {path}: {message}")),
+            "{message}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn go_comments_strings_raw_strings_and_struct_tags_are_skipped_and_code_is_not() {
+    let both = || json!(["comment", "string"]);
+    let go = "// os.Exit(1) is banned\npackage main\n\n/* os.Exit(2) */\ntype T struct {\n\tA int `help:\"os.Exit(3)\"`\n\tB int \"os.Exit(4)\"\n}\n\nfunc f() {\n\ta := \"os.Exit(5)\"\n\tb := `raw\nos.Exit(6)`\n\tos.Exit(7) // os.Exit(8)\n}\n";
+    let dir = repo();
+    write(dir.path(), "cmd/main.go", go);
+    let exit = |contexts| scoped("go", "cmd/**", "os.Exit(", contexts);
+    assert_eq!(
+        agree(dir.path(), &exit(both()), &["--all-matches"], 1),
+        [(14, 2, 175)]
+    );
+    // Comments only: the struct tags and the strings are reported.
+    let lines = |found: Vec<(u64, u64, u64)>| -> Vec<u64> { found.iter().map(|f| f.0).collect() };
+    assert_eq!(
+        lines(agree(
+            dir.path(),
+            &exit(json!(["comment"])),
+            &["--all-matches"],
+            1
+        )),
+        [6, 7, 11, 13, 14]
+    );
+    // Strings only: the comments are reported.
+    assert_eq!(
+        lines(agree(
+            dir.path(),
+            &exit(json!(["string"])),
+            &["--all-matches"],
+            1
+        )),
+        [1, 4, 14, 14]
+    );
+
+    // A rune literal is a string; the same character in code is not.
+    let dir = repo();
+    write(
+        dir.path(),
+        "cmd/r.go",
+        "package main\n\nvar r = '+'\nvar q = '\\''\nvar s = 1 + 2\n",
+    );
+    assert_eq!(
+        agree(
+            dir.path(),
+            &scoped("go", "cmd/**", "+", json!(["string"])),
+            &["--all-matches"],
+            1
+        ),
+        [(5, 11, 49)]
+    );
+}
+
+#[test]
+fn go_directive_comments_are_reported() {
+    // Directives instruct the toolchain, so they are never skipped as
+    // comments; an ordinary comment that mentions the same text is.
+    let go = "//go:build linux\n// +build linux\n\n// linux only\npackage main\n\n//go:generate sh -c \"echo linux\"\n//nolint:linux\n/*line linux.go:1*/\n// go:linux is prose\nvar a = 1\n";
+    let dir = repo();
+    write(dir.path(), "cmd/d.go", go);
+    let lines: Vec<u64> = agree(
+        dir.path(),
+        &scoped("go", "cmd/**", "linux", json!(["comment", "string"])),
+        &["--all-matches"],
+        1,
+    )
+    .iter()
+    .map(|finding| finding.0)
+    .collect();
+    // Line 7's quoted "echo linux" is inside the directive, not a Go string.
+    assert_eq!(lines, [1, 2, 7, 8, 9]);
+}
+
+#[test]
+fn go_files_that_cannot_be_classified_cannot_be_judged() {
+    let exit = |contexts| scoped("go", "cmd/**", "os.Exit(", contexts);
+    // cgo compiles the comment before `import "C"` as C.
+    let dir = repo();
+    write(
+        dir.path(),
+        "cmd/c.go",
+        "package main\n\n// void f() { os.Exit(1); }\nimport \"C\"\n",
+    );
+    unclassified(
+        dir.path(),
+        &exit(json!(["comment"])),
+        "cmd/c.go",
+        "ignoreInside cannot classify the match: Go file imports \"C\" near 4:8, and cgo compiles the comment before it as C; narrow the path scope",
+    );
+    // Strings alone do not depend on the preamble: the comment is reported.
+    assert_eq!(
+        agree(dir.path(), &exit(json!(["string"])), &[], 1),
+        [(3, 15, 28)]
+    );
+
+    let dir = repo();
+    write(
+        dir.path(),
+        "cmd/bad.go",
+        "package main\n\nfunc f( {\n\tos.Exit(1)\n}\n",
+    );
+    unclassified(
+        dir.path(),
+        &exit(json!(["comment"])),
+        "cmd/bad.go",
+        "ignoreInside cannot classify the match: cannot parse as Go near",
+    );
+
+    let dir = repo();
+    write(dir.path(), "cmd/main.go.txt", "os.Exit(1)\n");
+    unclassified(
+        dir.path(),
+        &exit(json!(["comment"])),
+        "cmd/main.go.txt",
+        "ignoreInside for go classifies .go files only; narrow the path scope",
+    );
+}
+
+#[test]
+fn python_comments_strings_and_docstrings_are_skipped_and_f_string_code_is_not() {
+    let both = || json!(["comment", "string"]);
+    let py = concat!(
+        "\"\"\"Module docstring: eval(a)\"\"\"\n",
+        "# eval(b)\n",
+        "def f(x, y, z):\n",
+        "    \"\"\"eval(c)\"\"\"\n",
+        "    s = b\"eval(d)\" + rb'eval(e)' + r\"eval(f)\" + u\"eval(g)\" + Rb'''eval(h)'''\n",
+        "    t = '''\n",
+        "eval(i)\n",
+        "'''\n",
+        "    u = f\"eval(j) {eval(x)} {x!r:>{eval(y)}} {f'{eval(z)}'} {'eval(k)'} {{eval(l)}}\"\n",
+        "    v = rf'eval(m) {eval(x)}' + t'eval(n) {eval(y)}'\n",
+        "    w = f\"\"\"{x  # eval(o)\n",
+        "    }\"\"\"\n",
+        "    return eval(x)  # eval(p)\n",
+    );
+    let dir = repo();
+    write(dir.path(), "app/m.py", py);
+    let call = |contexts| scoped("python", "app/**", "eval(", contexts);
+    let at = |found: Vec<(u64, u64, u64)>| -> Vec<(u64, u64)> {
+        found.iter().map(|f| (f.0, f.1)).collect()
+    };
+    // Only the interpolations' code and the return are reported. The
+    // `{{eval(l)}}` escape is literal text; `'eval(k)'` is a string inside
+    // an interpolation; `# eval(o)` is a comment inside one.
+    assert_eq!(
+        at(agree(dir.path(), &call(both()), &["--all-matches"], 1)),
+        [(9, 20), (9, 36), (9, 50), (10, 21), (10, 44), (13, 12)]
+    );
+    // Comments only: docstrings and every string literal are reported.
+    let comments = at(agree(
+        dir.path(),
+        &call(json!(["comment"])),
+        &["--all-matches"],
+        1,
+    ));
+    assert_eq!(
+        comments,
+        [
+            (1, 22),
+            (4, 8),
+            (5, 11),
+            (5, 25),
+            (5, 38),
+            (5, 51),
+            (5, 67),
+            (7, 1),
+            (9, 11),
+            (9, 20),
+            (9, 36),
+            (9, 50),
+            (9, 63),
+            (9, 75),
+            (10, 12),
+            (10, 21),
+            (10, 35),
+            (10, 44),
+            (13, 12)
+        ]
+    );
+    // Strings only: the comments are reported, including one inside an
+    // interpolation.
+    let strings = at(agree(
+        dir.path(),
+        &call(json!(["string"])),
+        &["--all-matches"],
+        1,
+    ));
+    assert_eq!(
+        strings,
+        [
+            (2, 3),
+            (9, 20),
+            (9, 36),
+            (9, 50),
+            (10, 21),
+            (10, 44),
+            (11, 19),
+            (13, 12),
+            (13, 23)
+        ]
+    );
+
+    // CRLF line ends and a UTF-8 coding declaration classify normally.
+    let dir = repo();
+    write(
+        dir.path(),
+        "app/w.py",
+        "# -*- coding: utf-8 -*-\r\n# eval(a)\r\nx = 'eval(b)'\r\neval(x)\r\n",
+    );
+    assert_eq!(at(agree(dir.path(), &call(both()), &[], 1)), [(4, 1)]);
+}
+
+#[test]
+fn python_files_that_cannot_be_classified_cannot_be_judged() {
+    let call = || scoped("python", "app/**", "eval(", json!(["comment", "string"]));
+    for (path, content, message) in [
+        // Python ends the comment at the carriage return and runs the call.
+        (
+            "app/a.py",
+            "x = 1\n# note\reval(x)\n",
+            "ignoreInside cannot classify the match: Python reads a carriage return without a newline as a line end near 2:7",
+        ),
+        // UTF-7 decodes `+AAo-` to a newline, so the call is code.
+        (
+            "app/a.py",
+            "# -*- coding: utf-7 -*-\n# +AAo-eval(x)\n",
+            "ignoreInside cannot classify the match: Python decodes this file as utf-7, declared near 1:1, not as UTF-8",
+        ),
+        (
+            "app/a.py",
+            "#!/usr/bin/env python\n# vim: set fileencoding=latin-1 :\n# eval(x)\n",
+            "ignoreInside cannot classify the match: Python decodes this file as latin-1, declared near 2:1",
+        ),
+        (
+            "app/a.py",
+            "def f(:\n    eval(x)\n",
+            "ignoreInside cannot classify the match: cannot parse as Python near 1:7",
+        ),
+        (
+            "app/a.pyw",
+            "eval(x)\n",
+            "ignoreInside for python classifies .py and .pyi files only; narrow the path scope",
+        ),
+    ] {
+        let dir = repo();
+        write(dir.path(), path, content);
+        unclassified(dir.path(), &call(), path, message);
+    }
+
+    // Without a candidate there is nothing to classify.
+    let dir = repo();
+    write(dir.path(), "app/a.py", "# -*- coding: utf-7 -*-\nx = 1\r");
+    commit(dir.path());
+    assert_eq!(run(cli(&["check"], &call(), dir.path()), 0).0, "");
+}
+
+#[test]
+fn go_and_python_fixtures_classify_matches_like_a_scan() {
+    let mut rule: Value = serde_json::from_slice::<Value>(&scoped(
+        "python",
+        "app/**",
+        "eval(",
+        json!(["comment", "string"]),
+    ))
+    .unwrap()["rules"][0]
+        .clone();
+    rule["fixtures"] = json!([
+        { "path": "app/a.py", "content": "\"\"\"eval(a)\"\"\"\n# eval(b)\n", "expect": null },
+        { "path": "app/a.py", "content": "f\"eval(a) {eval(b)}\"\n", "expect": { "line": 1, "column": 12 } },
+        { "path": "app/a.py", "content": "# x\reval(b)\n", "expect": null }
+    ]);
+    let (stdout, _) = run(cli(&["test"], &policy(&[rule]), Path::new(ROOT)), 1);
+    assert!(
+        stdout.starts_with(
+            "app/a.py:1:1: [source/no-call] fixture 3 cannot be judged: ignoreInside cannot classify the match: Python reads a carriage return"
+        ),
+        "{stdout}"
+    );
+    assert!(
+        !stdout.contains("fixture 1 ") && !stdout.contains("fixture 2 "),
+        "{stdout}"
+    );
+
+    let mut rule: Value = serde_json::from_slice::<Value>(&scoped(
+        "go",
+        "cmd/**",
+        "os.Exit(",
+        json!(["comment", "string"]),
+    ))
+    .unwrap()["rules"][0]
+        .clone();
+    rule["fixtures"] = json!([
+        { "path": "cmd/a.go", "content": "package a\n\n// os.Exit(1)\nvar s = `os.Exit(2)`\n", "expect": null },
+        {
+            "path": "cmd/a.go",
+            "content": "package a\n\nfunc f() { os.Exit(1); _ = \"os.Exit(2)\"; os.Exit(3) }\n",
+            "expectAll": [{ "line": 3, "column": 12 }, { "line": 3, "column": 42 }]
+        }
+    ]);
+    let (stdout, _) = run(cli(&["test"], &policy(&[rule]), Path::new(ROOT)), 0);
+    assert_eq!(stdout, "2 fixtures passed\n");
+}
+
+#[test]
+fn go_and_python_contexts_are_classified_in_bounded_time() {
+    // A wide file and a deeply nested one: the walk is one cursor pass.
+    let lines = 4_000;
+    let mut wide = String::new();
+    let mut deep = String::from("x = ");
+    for _ in 0..lines {
+        wide.push_str("x = f\"eval(a) {eval(b)}\"  # eval(c)\n");
+        deep.push_str("[  # eval(a)\n");
+    }
+    deep.push_str("'eval(b)'");
+    deep.push_str(&"]".repeat(lines));
+    deep.push_str("\neval(c)\n");
+    let mut go = String::from("package p\n\nfunc f() {\n");
+    for _ in 0..lines {
+        go.push_str("\tif true { // os.Exit(1)\n\t\t_ = `os.Exit(2)`\n");
+    }
+    go.push_str("\tos.Exit(3)\n");
+    go.push_str(&"\t}\n".repeat(lines));
+    go.push_str("}\n");
+    let dir = repo();
+    write(dir.path(), "app/wide.py", &wide);
+    write(dir.path(), "app/deep.py", &deep);
+    write(dir.path(), "cmd/deep.go", &go);
+    let both = || json!(["comment", "string"]);
+    let started = std::time::Instant::now();
+    assert_eq!(
+        agree(
+            dir.path(),
+            &scoped("python", "app/**", "eval(", both()),
+            &["--all-matches"],
+            1
+        )
+        .len(),
+        lines + 1
+    );
+    assert_eq!(
+        agree(
+            dir.path(),
+            &scoped("go", "cmd/**", "os.Exit(", both()),
+            &["--all-matches"],
+            1
+        )
+        .len(),
+        1
+    );
+    assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
+}
