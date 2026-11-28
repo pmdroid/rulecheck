@@ -86,6 +86,11 @@ const recipes = {
   "syntax-reuse": recipe({ "src/first.ts": "export function first(xs: string[]): string {\n  return xs[0] ?? \"\";\n}\n" },
     { "src/first.ts": "export function first(xs: string[]): string {\n  return xs[0]!;\n}\n" },
     "src/first.ts:2:10: [source/no-non-null-assertion] Check for null or undefined instead of asserting with !."),
+  "syntax-counted": recipe({ "src/user.ts": "export const name = user?.name ?? \"\";\n" },
+    { "src/user.ts": "const a = user!.name;\nconst b = list[0]!;\n" },
+    "src/user.ts:1:11: [source/count-non-null-assertions] Check for null or undefined instead of asserting with !.\n"
+    + "src/user.ts:2:11: [source/count-non-null-assertions] Check for null or undefined instead of asserting with !.",
+    ["--all-matches"]),
   "syntax-rust": recipe({
     "src/lib.rs": '//! Totals for the report.\n/// Sums the values.\npub fn total(xs: &[i32]) -> i32 {\n    // TODO: overflow check\n    let sep = "// none";\n    let _ = sep;\n    xs.iter().sum()\n}\n\npub fn read(p: *const i32) -> i32 {\n    // SAFETY: callers pass a valid pointer.\n    unsafe { *p }\n}\n',
   }, { "src/lib.rs": "pub fn total(xs: &[i32]) -> i32 {\n    // add them up\n    xs.iter().sum()\n}\n" },
@@ -217,7 +222,7 @@ for (const [name, { clean, bad, finding, args: flags }] of Object.entries(recipe
     write(bad);
     git("add", "-f", "--", ".");
     scan({ expected: finding });
-    if (name === "all-matches" || name.startsWith("structured")) {
+    if (name === "all-matches" || name === "syntax-counted" || name.startsWith("structured")) {
       // Without the flag the same file reports its first match only, and the
       // exact commit reports the same matches as the working tree.
       const first = run(evaluator, ["check", "--root", cwd], { input, cwd, status: 1 });

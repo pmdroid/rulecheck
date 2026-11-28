@@ -170,8 +170,12 @@
               "message": { "not": {} },
               "consistency": { "not": {} },
               "fixtures": {
-                "items": { "required": ["content"], "properties": { "expectAll": { "not": {} }, "files": { "not": {} } } }
+                "items": { "required": ["content"], "properties": { "files": { "not": {} } } }
               }
+            },
+            "if": { "properties": { "selector": { "required": ["matches"] } } },
+            "else": {
+              "properties": { "fixtures": { "items": { "properties": { "expectAll": { "not": {} } } } } }
             }
           },
           "else": {
@@ -270,6 +274,10 @@
               "value": { "type": "string", "minLength": 1, "maxLength": 4096 }
             }
           }
+        },
+        "matches": {
+          "description": "all opts the rule in to counting: check --all-matches, baselines and expectAll fixtures see every selected node once, and distinct nodes with the same byte range count once. Nested nodes that start at the same place are separate findings at one location. Omit it to keep one finding per file; such a rule cannot be counted or recorded in a baseline.",
+          "enum": ["all"]
         }
       }
     },
@@ -517,7 +525,7 @@
           ]
         },
         "expectAll": {
-          "description": "Every match location in ascending order, without duplicates. An empty list expects no match.",
+          "description": "Every match location in ascending order, without duplicates. A counted syntax rule repeats a location once per nested node that starts there. An empty list expects no match.",
           "type": "array",
           "items": { "$ref": "#/$defs/location" }
         },

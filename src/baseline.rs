@@ -4,7 +4,7 @@
 //! allowance, and fails one above it, including any path the baseline does not
 //! list. The file is canonical JSON, so the same counts always give the same
 //! bytes, and any other form is rejected rather than guessed at.
-use crate::policy::{CompiledRule, Matcher, Result, bounded_read, valid_path, valid_rule_id};
+use crate::policy::{CompiledRule, Result, bounded_read, valid_path, valid_rule_id};
 use crate::repository::Finding;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -168,8 +168,8 @@ fn counts<'a>(findings: &'a [Finding]) -> BTreeMap<(&'a str, &'a str), u64> {
 }
 
 /// Compares complete all-match findings of the `selected` rules with the
-/// baseline. An entry recorded for other match semantics, or for a syntax rule,
-/// cannot be judged. Entries of unselected rules are ignored; entries of rules
+/// baseline. An entry recorded for other match semantics, or for a syntax rule
+/// without `matches: "all"`, cannot be judged. Entries of unselected rules are ignored; entries of rules
 /// missing from the whole policy are stale.
 pub fn compare(
     baseline: &Baseline,
@@ -224,10 +224,11 @@ pub fn compare(
 }
 
 fn check_entry(rule: &CompiledRule, entry: &Entry) -> Result<()> {
-    if let Matcher::Syntax(_) = rule.matcher {
+    if rule.matcher.uncounted_syntax() {
         return Err(format!(
-            "[{}] the baseline lists counts for a syntax rule, which Rulecheck does not count; \
-             remove the entry and fix the findings",
+            "[{}] the baseline lists counts for a syntax rule without selector matches: \"all\", \
+             which Rulecheck does not count; remove the entry and fix the findings, or opt the \
+             rule in and regenerate its entry",
             rule.id
         ));
     }
@@ -244,7 +245,8 @@ fn check_entry(rule: &CompiledRule, entry: &Entry) -> Result<()> {
 
 /// Records the complete all-match findings of the `selected` rules. With a
 /// prefix, entries of other rules are kept from `existing` unchanged; without
-/// one the baseline is rebuilt. A syntax rule with findings cannot be recorded.
+/// one the baseline is rebuilt. A syntax rule without `matches: "all"` that has
+/// findings cannot be recorded.
 pub fn generate(
     existing: Option<Baseline>,
     selected_rules: &[&CompiledRule],
@@ -254,11 +256,12 @@ pub fn generate(
     if let Some(finding) = findings.iter().find(|finding| {
         selected_rules
             .iter()
-            .any(|rule| rule.id == finding.id && matches!(rule.matcher, Matcher::Syntax(_)))
+            .any(|rule| rule.id == finding.id && rule.matcher.uncounted_syntax())
     }) {
         return Err(format!(
-            "[{}] {}: syntax rules cannot be recorded in a baseline because their matches are not \
-             counted; fix the finding or narrow the rule's scope",
+            "[{}] {}: syntax rules cannot be recorded in a baseline unless their selector sets \
+             matches: \"all\"; fix the finding, narrow the rule's scope or opt the rule in to \
+             counting",
             finding.id, finding.path
         ));
     }
