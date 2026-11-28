@@ -28,6 +28,7 @@ import allMatches from '../../../examples/rules/all-matches.rule.ts?raw';
 import requires from '../../../examples/rules/requires.rule.ts?raw';
 import consistencySameValues from '../../../examples/rules/consistency-same-values.rule.ts?raw';
 import consistencyPathExists from '../../../examples/rules/consistency-path-exists.rule.ts?raw';
+import consistencySubset from '../../../examples/rules/consistency-subset.rule.ts?raw';
 import tags from '../../../examples/rules/tags.rule.ts?raw';
 import requiredTags from '../../../examples/coverage/required-tags.txt?raw';
 import ignoreInside from '../../../examples/rules/ignore-inside.rule.ts?raw';
@@ -260,6 +261,26 @@ config/flags/a.json:1:25: [docs/flags-match-config] "dark_mode" is in configured
 
 Each captured value is trimmed of surrounding whitespace. An empty value is dropped, and a value repeated across files counts once, so it's reported once, at its first occurrence by path and position. Values are compared byte for byte: case, Unicode normalization and quoting aren't changed, so write the regex to capture exactly the text that should match.
 
+## Every entry needs an inventory key
+
+The `subset` form is one-way: every value of the `left` scope must also be a value of the `right` scope, and extra values on the right pass. Each scope picks its own extract. Besides a regex over the file's text, `{ from: "path", pattern }` captures a value from each file's repository-relative path without reading the file, and `{ from: "yaml", path, take }` walks a [structure path](#a-key-every-entry-must-declare) in each YAML file and takes the keys (`take: "key"`) or scalar values (`take: "value"`) it selects. Here every feature directory with a `definition.yml` must have a key under `features` in `config/features.yml`.
+
+<Code code={consistencySubset} lang="ts" title="consistency-subset.rule.ts" />
+
+The runner checks a clean checkout, which passes even though `retired-export` has no definition. It then adds `features/billing/definition.yml` without an inventory key. The working tree and the exact commit both report the unmatched definition file:
+
+```text
+features/billing/definition.yml:1:1: [features/listed-in-inventory] "billing" is in defined but not in inventory. List the feature under features in config/features.yml.
+```
+
+A path value is reported at line 1, column 1 of the file it came from, and a YAML value at the key or scalar it was taken from. Two definition files that yield the same name count as one value, reported at the first by path. The extracts fail closed:
+
+- A path pattern must have one capture group and match every file of its scope. A file it doesn't match exits 2, so write the scope's `paths` to select exactly the files the pattern names.
+- A YAML extract reads only `.yml` and `.yaml` files. A file that doesn't parse or has a duplicate key exits 2, and so does a path that reaches an alias, a `<<` merge key, or a mapping or sequence where a scalar key or value is taken. A YAML file whose path selects nothing adds no values. Scalars are compared by their text after unquoting, then trimmed like regex captures.
+- `take: "key"` needs a path that ends in a `key` or `each: "mapping"` segment. `where` filters work as in structured rules, so `[{ key: "features" }, { each: "mapping", where: { key: "enabled", equals: "true" } }]` takes only the enabled features.
+
+`subset` checks only that a matching value exists. It doesn't compare the inventory entry's contents; pair it with a [structured rule](#a-key-every-entry-must-declare) for that.
+
 ## Check that listed files exist
 
 The `path-exists` form reads references from one scope and reports each one that doesn't name a regular file of the rule's inventory. With `base: "file"` a reference is relative to the directory of the file it's in, and with `base: "root"` it's relative to the repository root.
@@ -274,7 +295,7 @@ assets/manifest.txt:2:7: [assets/manifest-files-exist] "icons/gone.svg" resolves
 
 A reference is resolved as text and never opened: `.` segments are dropped and `..` steps up one directory. A reference that is absolute, contains a backslash, a control character, an empty segment or `.git`, or climbs above the repository root is reported as escaping the repository instead of being looked up. A file outside the rule's `paths`, a deleted file and a symlink are never in the inventory.
 
-Both forms are bounded and judge the same inventory in a working tree and in an exact commit:
+All three forms are bounded and judge the same inventory in a working tree and in an exact commit:
 
 - A scope that matches no file can't be judged, so the check exits 2. A scope whose files hold no values is judged and has an empty set.
 - A symlink or submodule in the rule's scope exits 2 in both modes. Exclude it, or narrow `paths`.

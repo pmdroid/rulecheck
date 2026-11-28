@@ -120,6 +120,12 @@ const recipes = {
   }, { "config/flags/a.json": "{ \"beta_search\": true, \"dark_mode\": false }\n" },
   "config/flags/a.json:1:25: [docs/flags-match-config] \"dark_mode\" is in configured but not in documented. "
     + "Document every configured flag in docs/flags.md and remove entries for flags that are gone."),
+  "consistency-subset": recipe({
+    "features/search/definition.yml": "owner: search-team\n",
+    "config/features.yml": "features:\n  search: {}\n  retired-export: {}\n",
+  }, { "features/billing/definition.yml": "owner: billing-team\n" },
+  "features/billing/definition.yml:1:1: [features/listed-in-inventory] \"billing\" is in defined but not in inventory. "
+    + "List the feature under features in config/features.yml."),
   "consistency-path-exists": recipe({
     "assets/manifest.txt": "file: icons/logo.svg\n",
     "assets/icons/logo.svg": "<svg/>\n",
