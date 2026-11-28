@@ -406,10 +406,10 @@ function checkShape(rule, fail, setNames) {
     const assert = structure.assert;
     const kinds = {
       present: [], absent: [], equals: ["value"], "not-equals": ["value"], "has-key": ["key"],
-      "has-path": ["path"], matches: ["pattern"], "exact-keys": ["keys"], contains: ["value"],
+      "has-path": ["path"], matches: ["pattern"], "not-matches": ["pattern"], "exact-keys": ["keys"], contains: ["value"],
     };
     expect(assert, "kind", "structure assert", (value) => Object.hasOwn(kinds, value),
-      '"present", "absent", "equals", "not-equals", "has-key", "has-path", "matches", "exact-keys" or "contains"');
+      '"present", "absent", "equals", "not-equals", "has-key", "has-path", "matches", "not-matches", "exact-keys" or "contains"');
     fields(assert, "the structure assert", ["kind", ...(kinds[assert.kind] ?? [])], ["kind", ...(kinds[assert.kind] ?? [])]);
     expect(assert, "value", "structure assert", isScalar(json), scalarWant(json));
     expect(assert, "key", "structure assert", (value) => typeof value === "string", "a string");
