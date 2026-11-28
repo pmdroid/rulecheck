@@ -31,6 +31,7 @@ import requires from '../../../examples/rules/requires.rule.ts?raw';
 import consistencySameValues from '../../../examples/rules/consistency-same-values.rule.ts?raw';
 import consistencyPathExists from '../../../examples/rules/consistency-path-exists.rule.ts?raw';
 import consistencySubset from '../../../examples/rules/consistency-subset.rule.ts?raw';
+import consistencyJson from '../../../examples/rules/consistency-json.rule.ts?raw';
 import tags from '../../../examples/rules/tags.rule.ts?raw';
 import requiredTags from '../../../examples/coverage/required-tags.txt?raw';
 import ignoreInside from '../../../examples/rules/ignore-inside.rule.ts?raw';
@@ -282,6 +283,22 @@ A path value is reported at line 1, column 1 of the file it came from, and a YAM
 - `take: "key"` needs a path that ends in a `key` or `each: "mapping"` segment. `where` filters work as in structured rules, so `[{ key: "features" }, { each: "mapping", where: { key: "enabled", equals: "true" } }]` takes only the enabled features.
 
 `subset` checks only that a matching value exists. It doesn't compare the inventory entry's contents; pair it with a [structured rule](#a-key-every-entry-must-declare) for that.
+
+## Every entry needs a JSON key
+
+A scope can also take its values from strict JSON with `{ from: "json", path, take }`. Here every service directory with a `service.yml` must be a key of the `services` object in `config/services.json`.
+
+<Code code={consistencyJson} lang="ts" title="consistency-json.rule.ts" />
+
+The runner checks a clean checkout, which passes even though `legacy-cron` has no definition. It then adds `services/billing/service.yml` without a registry key. The working tree and the exact commit both report:
+
+```text
+services/billing/service.yml:1:1: [services/registered] "billing" is in defined but not in registry. Register the service under services in config/services.json.
+```
+
+Keys compare after decoding escapes and aren't trimmed, and a key nested under another object isn't taken. `take: "value"` takes JSON strings only. A selected boolean, `null` or number, and an empty or padded string, exit 2 rather than being turned into text, so JSON `true` never matches the string `"true"`. Malformed JSON, comments, duplicate keys after decoding and `.jsonc` files exit 2 too. The [JSON extract reference](../authoring/#json-extracts) lists the value policy for each source.
+
+This proves that a key exists, not what it holds. Check a fixed member value with a [typed JSON rule](#a-typed-json-value). A convention that derives the value from the key, such as an exports entry `"./button": "./src/button.ts"` for every `src/button.ts`, is only partly covered, because consistency rules don't rewrite captures or join keys to values.
 
 ## Check that listed files exist
 
