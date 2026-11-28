@@ -116,21 +116,40 @@ export interface Structure {
 }
 
 /**
+ * Where a consistency scope takes its values from in each of its files.
+ *
+ * - A string is a Rust regex over the file's text with exactly one capture group around the
+ *   value; use `(?m)` for `^` and `$` at line boundaries.
+ * - `from: "path"` is a Rust regex over the file's repository-relative path with exactly one
+ *   capture group, such as `"^features/([^/]+)/definition\\.yml$"`. It must match every file in
+ *   the scope. The file is not read, and findings point at line 1, column 1.
+ * - `from: "yaml"` walks a structure path in every document of a .yml or .yaml file.
+ *   `take: "key"` takes the mapping key that selected each node, so the path ends in a `key` or
+ *   `each: "mapping"` segment; `take: "value"` takes each selected scalar's text. A file that
+ *   does not parse, or a selected mapping or sequence where a scalar is taken, cannot be judged.
+ */
+export type ConsistencyExtract =
+  | string
+  | { from: "path"; pattern: string }
+  | { from: "yaml"; path: readonly StructurePathSegment[]; take: "key" | "value" };
+
+/**
  * One named scope of a consistency rule: files inside the rule's `paths` that also match these
- * `paths` and no `exclude` glob. `extract` is a Rust regex with exactly one capture group around
- * the value; use `(?m)` for `^` and `$` at line boundaries. Values are trimmed of surrounding
- * whitespace, empty values are dropped and a repeated value counts once.
+ * `paths` and no `exclude` glob. Values are trimmed of surrounding whitespace, empty values are
+ * dropped and a repeated value counts once.
  */
 export interface ConsistencyScope {
   /** Lowercase letters, digits, hyphens and slashes; shown in findings. */
   name: string;
   paths: readonly string[];
   exclude?: readonly string[];
-  extract: string;
+  extract: ConsistencyExtract;
 }
 
 /**
- * `same-values` reports each value found in one scope but not the other. `path-exists` reports
+ * `same-values` reports each value found in one scope but not the other. `subset` reports each
+ * value of `left` that `right` lacks, at its first occurrence; extra values in `right` pass.
+ * `path-exists` reports
  * each value of `source` that does not resolve to a regular file of the rule's inventory (its
  * `paths`, `exclude` and `excludeSets`). References resolve lexically from the repository root
  * (`base: "root"`) or the referencing file's directory (`base: "file"`); one that is absolute
@@ -138,6 +157,7 @@ export interface ConsistencyScope {
  */
 export type Consistency =
   | { form: "same-values"; left: ConsistencyScope; right: ConsistencyScope }
+  | { form: "subset"; left: ConsistencyScope; right: ConsistencyScope }
   | { form: "path-exists"; source: ConsistencyScope; base: "root" | "file" };
 
 /** A consistency fixture: a synthetic inventory and every finding the rule reports on it. */

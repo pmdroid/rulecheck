@@ -1,21 +1,27 @@
 //! Bounded cross-file consistency rules. A consistency rule reads a selected
 //! inventory (the rule's `paths`, `exclude` and `excludeSets`), extracts
-//! values from the files of one or two named scopes inside it with a regex,
-//! and relates them in one of two fixed forms:
+//! values from the files of one or two named scopes inside it, and relates
+//! them in one of three fixed forms:
 //!
 //! - `same-values`: the values extracted from scope `left` and from scope
 //!   `right` must be the same set.
+//! - `subset`: every value extracted from scope `left` must also be extracted
+//!   from scope `right`; extra values on the right are allowed.
 //! - `path-exists`: every value extracted from scope `source` is a relative
 //!   path that must name a file in the selected inventory.
 //!
-//! Nothing else is joined, no snippet is evaluated and no repository code
+//! A scope extracts with a regex over each file's text, a regex over each
+//! file's repository-relative path (`from: "path"`), or a structure path over
+//! each file's YAML (`from: "yaml"`, taking the selected keys or scalar
+//! values). Nothing else is joined, no snippet is evaluated and no repository code
 //! runs. Every input is bounded, and findings depend only on the inventory
 //! paths and file contents, so a working-tree check and an exact-commit check
 //! of the same files report the same findings.
 use crate::policy::{self, Location, Result, Span};
+use crate::structured::{ExtractSource, Extractor};
 use globset::GlobSet;
 use regex::Regex;
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Extracted values one scope may produce across all its files.
@@ -28,6 +34,10 @@ const MAX_SCOPE_GLOBS: usize = 64;
 #[serde(tag = "form", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Source {
     SameValues {
+        left: ScopeSource,
+        right: ScopeSource,
+    },
+    Subset {
         left: ScopeSource,
         right: ScopeSource,
     },
@@ -44,7 +54,49 @@ pub struct ScopeSource {
     paths: Vec<String>,
     #[serde(default, deserialize_with = "policy::present")]
     exclude: Option<Vec<String>>,
-    extract: String,
+    extract: ExtractSpec,
+}
+
+/// A scope's extract as written: a regex string over file text, or an
+/// object naming another source with `from`.
+enum ExtractSpec {
+    Text(String),
+    Tagged(Tagged),
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "from", rename_all = "kebab-case", deny_unknown_fields)]
+enum Tagged {
+    Path { pattern: String },
+    Yaml(ExtractSource),
+}
+
+impl<'de> Deserialize<'de> for ExtractSpec {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        use serde::de::Error;
+        // Read the value whole so an object's own errors (an unknown field,
+        // a bad segment) are reported instead of a generic variant mismatch.
+        match serde_json::Value::deserialize(deserializer)? {
+            serde_json::Value::String(text) => Ok(Self::Text(text)),
+            value @ serde_json::Value::Object(_) => serde_json::from_value(value)
+                .map(Self::Tagged)
+                .map_err(|err| D::Error::custom(format!("extract: {err}"))),
+            _ => Err(D::Error::custom(
+                "extract must be a regex string, or an object with from: \"path\" or \"yaml\"",
+            )),
+        }
+    }
+}
+
+/// How a scope extracts values from each of its files.
+enum Extract {
+    /// A regex over the file's text; its capture group is the value.
+    Text(Regex),
+    /// A regex over the repository-relative path; it must match every file
+    /// in the scope, and its capture group is the value.
+    Path(Regex),
+    /// A structure path over the file's YAML.
+    Yaml(Extractor),
 }
 
 /// What a `path-exists` reference is relative to: the repository root, or the
@@ -60,11 +112,12 @@ pub struct Scope {
     pub name: String,
     paths: GlobSet,
     exclude: Option<GlobSet>,
-    extract: Regex,
+    extract: Extract,
 }
 
 pub enum Consistency {
     SameValues { left: Scope, right: Scope },
+    Subset { left: Scope, right: Scope },
     PathExists { source: Scope, base: Base },
 }
 
@@ -73,15 +126,12 @@ impl Source {
     pub fn compile(self) -> Result<(Consistency, usize)> {
         match self {
             Self::SameValues { left, right } => {
-                let (left, a) = left.compile("left")?;
-                let (right, b) = right.compile("right")?;
-                if left.name == right.name {
-                    return Err(format!(
-                        "consistency.left and consistency.right are both named {:?}; give each scope its own name",
-                        left.name
-                    ));
-                }
-                Ok((Consistency::SameValues { left, right }, a + b))
+                let (left, right, count) = pair(left, right)?;
+                Ok((Consistency::SameValues { left, right }, count))
+            }
+            Self::Subset { left, right } => {
+                let (left, right, count) = pair(left, right)?;
+                Ok((Consistency::Subset { left, right }, count))
             }
             Self::PathExists { source, base } => {
                 let (source, count) = source.compile("source")?;
@@ -89,6 +139,36 @@ impl Source {
             }
         }
     }
+}
+
+/// Compiles the two scopes of a `same-values` or `subset` rule.
+fn pair(left: ScopeSource, right: ScopeSource) -> Result<(Scope, Scope, usize)> {
+    let (left, a) = left.compile("left")?;
+    let (right, b) = right.compile("right")?;
+    if left.name == right.name {
+        return Err(format!(
+            "consistency.left and consistency.right are both named {:?}; give each scope its own name",
+            left.name
+        ));
+    }
+    Ok((left, right, a + b))
+}
+
+/// Compiles an extract regex that must have exactly one capture group.
+fn capture(pattern: &str, what: &str) -> Result<Regex> {
+    if pattern.is_empty() || pattern.len() > 4096 {
+        return Err(format!("use an {what} regex of 1 to 4096 bytes"));
+    }
+    let regex = crate::dialect::compile(pattern)
+        .map_err(|err| format!("invalid {what} regex: {err}"))?
+        .regex;
+    if regex.captures_len() != 2 {
+        return Err(format!(
+            "the {what} regex must have exactly one capture group, around the value; \
+             write other groups as (?:...)"
+        ));
+    }
+    Ok(regex)
 }
 
 impl ScopeSource {
@@ -119,19 +199,19 @@ impl ScopeSource {
                 )));
             }
         };
-        if self.extract.is_empty() || self.extract.len() > 4096 {
-            return Err(context("use an extract regex of 1 to 4096 bytes".into()));
-        }
-        let extract = crate::dialect::compile(&self.extract)
-            .map_err(|err| context(format!("invalid extract regex: {err}")))?
-            .regex;
-        if extract.captures_len() != 2 {
-            return Err(context(
-                "the extract regex must have exactly one capture group, around the value; \
-                 write other groups as (?:...)"
-                    .into(),
-            ));
-        }
+        let extract = match self.extract {
+            ExtractSpec::Text(pattern) => {
+                Extract::Text(capture(&pattern, "extract").map_err(context)?)
+            }
+            ExtractSpec::Tagged(Tagged::Path { pattern }) => {
+                Extract::Path(capture(&pattern, "extract path pattern").map_err(context)?)
+            }
+            ExtractSpec::Tagged(Tagged::Yaml(source)) => Extract::Yaml(
+                source
+                    .compile()
+                    .map_err(|err| context(format!("extract: {err}")))?,
+            ),
+        };
         let scope = Scope {
             name: self.name,
             paths,
@@ -146,19 +226,68 @@ impl Scope {
     fn contains(&self, path: &str) -> bool {
         self.paths.is_match(path) && !self.exclude.as_ref().is_some_and(|set| set.is_match(path))
     }
+
+    /// Whether values come from file text, so the file must be read.
+    fn reads_text(&self) -> bool {
+        !matches!(self.extract, Extract::Path(_))
+    }
+
+    /// Every raw value of one file with its byte range: the capture group's
+    /// for a text regex, the node's for YAML, and an empty range at the start
+    /// of the file for a path.
+    fn values(&self, path: &str, content: Option<&str>) -> Result<Vec<(String, Span)>> {
+        let content = || {
+            content.ok_or_else(|| {
+                format!(
+                    "{path}: provide content for a file in scope {:?}",
+                    self.name
+                )
+            })
+        };
+        Ok(match &self.extract {
+            Extract::Text(regex) => regex
+                .captures_iter(content()?)
+                .filter_map(|captures| captures.get(1))
+                .map(|group| {
+                    (
+                        group.as_str().to_owned(),
+                        Span {
+                            start: group.start(),
+                            end: group.end(),
+                        },
+                    )
+                })
+                .collect(),
+            Extract::Path(regex) => {
+                let Some(group) = regex.captures(path).and_then(|captures| captures.get(1)) else {
+                    return Err(format!(
+                        "{path}: is in scope {:?} but its extract path pattern does not match \
+                         it; narrow the scope's paths so the pattern matches every file",
+                        self.name
+                    ));
+                };
+                vec![(group.as_str().to_owned(), Span { start: 0, end: 0 })]
+            }
+            Extract::Yaml(extractor) => extractor
+                .extract(path, content()?)
+                .map_err(|err| format!("{path}: scope {:?}: {err}", self.name))?,
+        })
+    }
 }
 
 impl Consistency {
     fn scopes(&self) -> Vec<&Scope> {
         match self {
-            Self::SameValues { left, right } => vec![left, right],
+            Self::SameValues { left, right } | Self::Subset { left, right } => vec![left, right],
             Self::PathExists { source, .. } => vec![source],
         }
     }
 
     /// Whether an inventory file must be read to extract values from it.
     pub fn reads(&self, path: &str) -> bool {
-        self.scopes().iter().any(|scope| scope.contains(path))
+        self.scopes()
+            .iter()
+            .any(|scope| scope.reads_text() && scope.contains(path))
     }
 }
 
@@ -207,24 +336,22 @@ impl<'r> Accumulator<'r> {
             if !scope.contains(path) {
                 continue;
             }
-            let content = content.ok_or_else(|| {
-                format!(
-                    "{path}: provide content for a file in scope {:?}",
-                    scope.name
-                )
-            })?;
             self.files[index] += 1;
             let found = &mut self.occurrences[index];
-            for captures in scope.extract.captures_iter(content) {
-                let Some(group) = captures.get(1) else {
-                    continue;
-                };
-                let text = group.as_str();
+            for (text, range) in scope.values(path, content)? {
                 let value = text.trim();
                 if value.is_empty() {
                     continue;
                 }
-                let start = group.start() + (text.len() - text.trim_start().len());
+                // A text capture points at the trimmed value itself; a YAML
+                // node or a path keeps its own range.
+                let (start, end) = match scope.extract {
+                    Extract::Text(_) => {
+                        let start = range.start + (text.len() - text.trim_start().len());
+                        (start, start + value.len())
+                    }
+                    _ => (range.start, range.end),
+                };
                 if value.len() > MAX_VALUE {
                     return Err(format!(
                         "{path}: scope {:?} extracted a value longer than {MAX_VALUE} bytes; \
@@ -242,11 +369,8 @@ impl<'r> Accumulator<'r> {
                 found.push(Occurrence {
                     value: value.to_owned(),
                     path: path.to_owned(),
-                    location: policy::locate(content, start),
-                    span: Span {
-                        start,
-                        end: start + value.len(),
-                    },
+                    location: policy::locate(content.unwrap_or(""), start),
+                    span: Span { start, end },
                 });
             }
         }
@@ -274,6 +398,11 @@ impl<'r> Accumulator<'r> {
                 let mut hits = missing(&left_found, &right_found, left, right);
                 hits.extend(missing(&right_found, &left_found, right, left));
                 hits
+            }
+            Consistency::Subset { left, right } => {
+                let left_found = occurrences.next().unwrap_or_default();
+                let right_found = occurrences.next().unwrap_or_default();
+                missing(&left_found, &right_found, left, right)
             }
             Consistency::PathExists { base, .. } => occurrences
                 .next()

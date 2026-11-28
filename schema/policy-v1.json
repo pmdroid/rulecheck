@@ -396,7 +396,7 @@
       "oneOf": [{ "required": ["key"] }, { "required": ["index"] }]
     },
     "consistency": {
-      "description": "Consistency rules only. Each scope selects files inside the rule's paths, exclude and excludeSets, and extract captures one value per match. A value is trimmed of surrounding whitespace, an empty value is dropped and a repeated value counts once. A scope extracts at most 10000 values of at most 1024 bytes. same-values reports each value found in one scope but not the other, at its first occurrence. path-exists reports each reference that does not resolve to a regular file of the rule's inventory; a reference resolves lexically from the repository root or from the referencing file's directory, and one that is absolute, contains a backslash, control character, empty segment or .git, or climbs above the root is reported as escaping the repository. A scope with no file, or a symlink or submodule in the rule's scope, exits 2.",
+      "description": "Consistency rules only. Each scope selects files inside the rule's paths, exclude and excludeSets, and extract takes values from each of them: a regex string captures one value per match in the file's text, from path captures one value from the file's repository-relative path, and from yaml takes the keys or scalar values a structure path selects. A value is trimmed of surrounding whitespace, an empty value is dropped and a repeated value counts once. A scope extracts at most 10000 values of at most 1024 bytes. same-values reports each value found in one scope but not the other, at its first occurrence. subset reports each value of left that right lacks, at its first occurrence, and allows extra values on the right. path-exists reports each reference that does not resolve to a regular file of the rule's inventory; a reference resolves lexically from the repository root or from the referencing file's directory, and one that is absolute, contains a backslash, control character, empty segment or .git, or climbs above the root is reported as escaping the repository. A scope with no file, a symlink or submodule in the rule's scope, a file in a from path scope that its pattern does not match, and a from yaml file that does not parse or whose path selects a node with no text to take exit 2.",
       "type": "object",
       "required": ["form"],
       "oneOf": [
@@ -405,6 +405,15 @@
           "additionalProperties": false,
           "properties": {
             "form": { "const": "same-values" },
+            "left": { "$ref": "#/$defs/consistencyScope" },
+            "right": { "$ref": "#/$defs/consistencyScope" }
+          }
+        },
+        {
+          "required": ["left", "right"],
+          "additionalProperties": false,
+          "properties": {
+            "form": { "const": "subset" },
             "left": { "$ref": "#/$defs/consistencyScope" },
             "right": { "$ref": "#/$defs/consistencyScope" }
           }
@@ -439,10 +448,39 @@
           "items": { "type": "string", "minLength": 1, "maxLength": 256 }
         },
         "extract": {
-          "description": "A Rust regex with exactly one capture group, around the value. Use (?m) for ^ and $ at line boundaries.",
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 4096
+          "oneOf": [
+            {
+              "description": "A Rust regex over the file's text with exactly one capture group, around the value. Use (?m) for ^ and $ at line boundaries.",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096
+            },
+            {
+              "description": "A Rust regex over the file's repository-relative path with exactly one capture group, around the value. It must match every file in the scope. The file is not read; findings point at line 1, column 1.",
+              "type": "object",
+              "required": ["from", "pattern"],
+              "additionalProperties": false,
+              "properties": {
+                "from": { "const": "path" },
+                "pattern": { "type": "string", "minLength": 1, "maxLength": 4096 }
+              }
+            },
+            {
+              "description": "A structure path walked in every YAML document of a .yml or .yaml file. take key takes the mapping key that selected each node, so the path ends in a key or each mapping segment; take value takes each selected scalar's text.",
+              "type": "object",
+              "required": ["from", "path", "take"],
+              "additionalProperties": false,
+              "properties": {
+                "from": { "const": "yaml" },
+                "path": {
+                  "type": "array",
+                  "maxItems": 16,
+                  "items": { "$ref": "#/$defs/structurePathSegment" }
+                },
+                "take": { "enum": ["key", "value"] }
+              }
+            }
+          ]
         }
       }
     },
