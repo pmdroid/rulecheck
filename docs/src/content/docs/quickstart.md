@@ -81,8 +81,10 @@ same Rulecheck version is used as is.
 Rulecheck still needs Node.js 20 or later on `PATH` for every rule command
 (`check`, `baseline`, `list`, `test`, `validate`), because the builder runs on
 the pinned TypeScript compiler. The first-run setup also needs the `npm` that
-ships with Node, including the offline tarball path. `rulecheck --version` and
-`rulecheck schema` need neither.
+ships with Node, including the offline tarball path. `rulecheck help` needs
+Node too. `rulecheck --version` and `rulecheck schema` need neither. The
+[CLI reference](../cli/#what-nodejs-costs-a-check) measures what Node.js costs a
+check.
 
 ## Try a rule
 

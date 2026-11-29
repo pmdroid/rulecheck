@@ -281,11 +281,26 @@ Rule sources under `.rulecheck/` are scan candidates like any other file, in bot
 | Command | Where it runs | What it needs |
 | --- | --- | --- |
 | `rulecheck check`, `baseline`, `test`, `list`, `validate` | Installed | Node.js 20 or later on `PATH`, and npm on the first run to set up the pinned compiler |
-| `rulecheck schema`, `help`, `--version` | Installed | Nothing else |
+| `rulecheck help` | Installed | Node.js on `PATH`, because the embedded wrapper prints the help |
+| `rulecheck schema`, `--version` | Installed | Nothing else |
 | `rulecheck-evaluator <command>` | Installed | Policy JSON on stdin |
 | `node tools/build.mjs`, `npm run --silent build` | Rulecheck checkout only | `npm ci --ignore-scripts` in that checkout |
 | `node bin/rulecheck.mjs` | Rulecheck checkout only | `npm ci --ignore-scripts` and `cargo build --release`, because it runs `target/release/rulecheck-evaluator` |
-| `node tools/check-ci.mjs`, `tools/reproduce.mjs`, `tools/bench-rules.mjs`, `tools/bench-text-budget.mjs`, `tools/pilot.mjs` | Rulecheck checkout only | `npm ci --ignore-scripts` and a built evaluator, passed as an argument or under `target/release` |
+| `node tools/check-ci.mjs`, `tools/reproduce.mjs`, `tools/bench-rules.mjs`, `tools/bench-text-budget.mjs`, `tools/bench-node.mjs`, `tools/pilot.mjs` | Rulecheck checkout only | `npm ci --ignore-scripts` and a built evaluator, passed as an argument or under `target/release` |
+
+### What Node.js costs a check
+
+`node tools/bench-node.mjs --bin PATH/TO/rulecheck` builds a synthetic checkout and times an installed `rulecheck` with Node.js on `PATH`. Then it runs every command with a `PATH` that holds only `git`. One sample, from a release build installed with `cargo install --locked --path .` on a 16-core Linux runner with Node.js 24, used 24 rules (literal, regex, TypeScript syntax and structured JSON) and 400 clean TypeScript files of about 4 KiB, with medians of 5 runs:
+
+| With Node.js on `PATH` | Median |
+| --- | --- |
+| `node -e 0`, one Node.js start | 72 ms |
+| The builder alone, `tools/build.mjs` | 836 ms |
+| `rulecheck validate`: build and load the policy, no scan | 1014 ms |
+| `rulecheck-evaluator check` with the built policy on stdin: the scan alone | 540 ms |
+| `rulecheck check`: the whole command | 1548 ms |
+
+Loading the policy, mostly the TypeScript compiler parsing the rule files, took about two thirds of the check here, and the scan took about one third. The share depends on the number of rules and the amount of text in scope. Without Node.js, `check`, `baseline`, `test`, `list`, `validate` and `help` exit 2 with `rulecheck: could not run Node.js (install Node 20 or newer)`, and `schema` and `--version` exit 0. Rulecheck has no standalone compiler, and none is planned for v1.
 
 Use the installed `rulecheck` in another repository. A `node tools/...` command in these docs means a Rulecheck source checkout of the version you are testing, not the installation.
 
