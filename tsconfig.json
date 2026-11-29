@@ -1,11 +1,14 @@
 {
   "compilerOptions": {
     "strict": true,
+    "target": "es2022",
     "noEmit": true,
+    "allowImportingTsExtensions": true,
     "paths": {
       "@pmdroid/rulecheck": ["./sdk/index.d.ts"],
       "@rulecheck/sdk": ["./sdk/index.d.ts"]
     }
   },
-  "include": [".rulecheck/rules/**/*.rule.ts", "docs/examples/rules/*.rule.ts", "docs/examples/conformance/*/*/*.rule.ts", "docs/examples/sets/*.set.ts"]
+  "include": [".rulecheck/rules/**/*.rule.ts", "docs/examples/rules/*.rule.ts", "docs/examples/conformance/*/*/*.rule.ts", "docs/examples/sets/*.set.ts",
+    "docs/examples/reusable/tools/rulecheck/*.mts", "docs/examples/reusable/.rulecheck/rules/**/*.rule.ts"]
 }

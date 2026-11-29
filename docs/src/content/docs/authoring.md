@@ -518,4 +518,6 @@ A typo such as `col` instead of `column` then fails with `TS2353` at the rule fi
 
 Rule files import `defineRule` from `@pmdroid/rulecheck` and export one `defineRule({...})` declaration. The builder still accepts the legacy `@rulecheck/sdk` marker for existing rules. The builder accepts literals, arrays, objects with explicit keys, and references to earlier literal constants. It does not execute TypeScript modules. `rulecheck` pipes the versioned JSON from the builder to the evaluator; there is no generated policy file to commit.
 
+To reuse authoring logic across rules, such as one check applied to several packages, don't import a helper from a rule file: the builder rejects it. Generate plain rule files from a TypeScript helper when you author them, and commit the output. The cookbook recipe [Reuse authoring logic across rules](../cookbook/#reuse-authoring-logic-across-rules) shows the layout, the generator and a `--check` mode for CI.
+
 To retire a rule, remove the rule source in a reviewed change and document what replaced it or why it no longer applies. The shadow workflow still checks the candidate against base policy, even when proposed policy removes a rule. Retire an obsolete rule separately rather than weakening it to get another change through.

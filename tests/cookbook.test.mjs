@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync,
+  symlinkSync, unlinkSync, writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -355,4 +358,163 @@ test("tag coverage report", (t) => {
 test("invalid policy exits 2", () => {
   const result = run(evaluator, ["validate"], { status: 2, input: '{"version":42,"rules":[]}' });
   assert.match(result.stderr, /unsupported policy version 42/);
+});
+
+// The reusable-rules recipe: a TypeScript helper in tools/rulecheck/ writes plain
+// literal rules to .rulecheck/rules/generated/, and the committed files are what
+// Rulecheck reads. See "Reuse authoring logic across rules" in the cookbook.
+const reusable = join(root, "docs/examples/reusable");
+const generated = ".rulecheck/rules/generated";
+const generatorEntry = "tools/rulecheck/generate.mjs";
+
+// Every file under dir, by relative path, with its bytes.
+function snapshot(dir) {
+  const files = {};
+  const walk = (relative) => {
+    for (const entry of readdirSync(join(dir, relative), { withFileTypes: true })) {
+      const path = relative ? `${relative}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) walk(path);
+      else files[path] = entry.isSymbolicLink() ? "symlink" : readFileSync(join(dir, path), "latin1");
+    }
+  };
+  walk("");
+  return files;
+}
+
+function generate(dir, args = [], status = 0) {
+  assert.ok(process.features.typescript, "the generator needs a Node.js release that strips TypeScript types (22.18+)");
+  return run(process.execPath, [join(dir, generatorEntry), ...args], { cwd: tmpdir(), status }).stdout;
+}
+
+test("reusable rules: --check verifies committed rules without writing", (t) => {
+  const committed = snapshot(reusable);
+  assert.deepEqual(Object.keys(committed).filter((path) => path.startsWith(generated)), [
+    `${generated}/api--no-old-logger.rule.ts`, `${generated}/web--no-legacy-http.rule.ts`,
+  ]);
+  assert.equal(generate(reusable, ["--check"]), "2 generated rules are up to date\n");
+  assert.deepEqual(snapshot(reusable), committed);
+  run(process.execPath, [join(reusable, generatorEntry), "--write"], { cwd: tmpdir(), status: 2 });
+
+  const copy = mkdtempSync(join(tmpdir(), "rulecheck-reusable-"));
+  t.after(() => rmSync(copy, { recursive: true, force: true }));
+  cpSync(reusable, copy, { recursive: true });
+  // Two generation runs give the committed bytes.
+  for (let i = 0; i < 2; i++) {
+    assert.equal(generate(copy), "2 generated rules: 0 written, 0 removed, 2 unchanged\n");
+    assert.deepEqual(snapshot(copy), committed);
+  }
+
+  appendFileSync(join(copy, generated, "web--no-legacy-http.rule.ts"), "// hand edit\n");
+  unlinkSync(join(copy, generated, "api--no-old-logger.rule.ts"));
+  writeFileSync(join(copy, generated, "old-name.rule.ts"), "");
+  const outdated = snapshot(copy);
+  assert.equal(generate(copy, ["--check"], 1),
+    `${generated}/api--no-old-logger.rule.ts: missing, described in tools/rulecheck/rules.mts\n`
+    + `${generated}/web--no-legacy-http.rule.ts: stale, differs from tools/rulecheck/rules.mts\n`
+    + `${generated}/old-name.rule.ts: unexpected, not described in tools/rulecheck/rules.mts\n`
+    + "3 generated rule files are out of date; run node tools/rulecheck/generate.mjs and commit the result\n");
+  assert.deepEqual(snapshot(copy), outdated);
+  assert.equal(generate(copy), "2 generated rules: 2 written, 1 removed, 0 unchanged\n");
+  assert.deepEqual(snapshot(copy), committed);
+
+  // A file the generator didn't write stops it before any change.
+  writeFileSync(join(copy, generated, "notes.md"), "keep\n");
+  appendFileSync(join(copy, generated, "web--no-legacy-http.rule.ts"), "// hand edit\n");
+  const kept = snapshot(copy);
+  const refused = run(process.execPath, [join(copy, generatorEntry)], { cwd: tmpdir(), status: 2 });
+  assert.match(refused.stderr, /notes\.md: not a generated rule; move it out of \.rulecheck\/rules\/generated/);
+  assert.deepEqual(snapshot(copy), kept);
+
+  // A symlinked output folder is refused in both modes, and nothing is written through it.
+  const elsewhere = mkdtempSync(join(tmpdir(), "rulecheck-elsewhere-"));
+  t.after(() => rmSync(elsewhere, { recursive: true, force: true }));
+  rmSync(join(copy, generated), { recursive: true });
+  symlinkSync(elsewhere, join(copy, generated));
+  for (const args of [[], ["--check"]]) {
+    const linked = run(process.execPath, [join(copy, generatorEntry), ...args], { cwd: tmpdir(), status: 2 });
+    assert.match(linked.stderr, /\.rulecheck\/rules\/generated: expected a directory, not a symlink or file/);
+  }
+  assert.deepEqual(readdirSync(elsewhere), []);
+});
+
+test("reusable rules: a checkout without the generator checks the committed rules", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "rulecheck-reusable-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const git = (...args) => run("git", args, { cwd }).stdout.trimEnd();
+  const commit = (message) => {
+    git("add", "-A");
+    git("-c", "user.name=Rulecheck", "-c", "user.email=rulecheck@example.invalid",
+      "-c", "commit.gpgsign=false", "commit", "-qm", message);
+    return git("rev-parse", "HEAD");
+  };
+  const write = (files) => {
+    for (const [path, data] of Object.entries(files)) {
+      mkdirSync(dirname(join(cwd, path)), { recursive: true });
+      writeFileSync(join(cwd, path), data);
+    }
+  };
+  git("init", "-q");
+  // Only the committed rule sources: no helper, parameters or generator entry point.
+  cpSync(join(reusable, generated), join(cwd, generated), { recursive: true });
+  assert.equal(existsSync(join(cwd, "tools")), false);
+
+  const input = run(process.execPath, [join(root, "tools/build.mjs"), "--root", cwd], { cwd }).stdout;
+  assert.equal(run(evaluator, ["list"], { input, cwd }).stdout, "api/no-old-logger\nweb/no-legacy-http\n");
+  run(evaluator, ["validate", "--strict-fixtures"], { input, cwd });
+  assert.equal(run(evaluator, ["test", "--strict-fixtures"], { input, cwd }).stdout,
+    "8 fixtures passed\nevery selected rule has a positive fixture\n");
+
+  const both = (sha, status, expected) => {
+    const results = [];
+    for (const commitArgs of [[], ["--commit", sha]]) {
+      const human = run(evaluator, ["check", "--root", cwd, ...commitArgs], { input, cwd, status });
+      assert.equal(human.stdout, expected);
+      assert.equal(human.stderr, "");
+      const json = run(evaluator, ["check", "--root", cwd, "--format", "json", ...commitArgs], { input, cwd, status });
+      const { exitCode, findings, outcome } = JSON.parse(json.stdout);
+      results.push({ exitCode, findings, outcome });
+    }
+    // The same content gives the same findings and exit code in both modes; only
+    // the source metadata differs, and it isn't compared.
+    assert.deepEqual(results[0], results[1]);
+    assert.equal(results[0].exitCode, status);
+  };
+
+  write({
+    "packages/web/src/api.ts": "import { get } from \"@acme/http\";\nexport const load = () => get(\"/users\");\n",
+    "packages/legacy-http/src/index.ts": "export { get } from \"legacy-http\";\n",
+    "services/api/routes/users.ts": "import { log } from \"@acme/log\";\nimport { c } from \"old-logger-compat\";\n",
+    "scripts/migrate.ts": "import { log } from \"old-logger\";\n",
+  });
+  both(commit("Clean tree"), 0, "");
+
+  write({
+    "packages/web/src/api.ts": "import { a } from \"./a\";\nimport { get } from \"legacy-http\";\n",
+    "services/api/routes/users.ts": "export * from 'old-logger';\n",
+  });
+  both(commit("Repeat the banned imports"), 1,
+    "packages/web/src/api.ts:2:16: [web/no-legacy-http] Import @acme/http instead of legacy-http.\n"
+    + "services/api/routes/users.ts:1:10: [api/no-old-logger] Import @acme/log instead of old-logger.\n");
+});
+
+test("reusable rules: a rule file cannot import or call the helper", (t) => {
+  const cwd = mkdtempSync(join(tmpdir(), "rulecheck-reusable-"));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  run("git", ["init", "-q"], { cwd });
+  cpSync(join(reusable, "tools"), join(cwd, "tools"), { recursive: true });
+  const rule = join(cwd, ".rulecheck/rules/web.rule.ts");
+  mkdirSync(dirname(rule), { recursive: true });
+  const call = "bannedImport({ id: \"web/no-legacy-http\", paths: [\"packages/web/**\"], module: \"legacy-http\", "
+    + "replacement: \"@acme/http\", sample: \"packages/web/a.ts\", outside: \"a.ts\" })";
+  for (const [source, reason] of [
+    [`import { bannedImport } from "../../tools/rulecheck/banned-import.mts";\n\nexport default ${call};\n`,
+      "1:1: Expected the SDK marker import"],
+    [`import { defineRule } from "@pmdroid/rulecheck";\n\nexport default defineRule(${call});\n`,
+      "3:27: Unsupported value"],
+  ]) {
+    writeFileSync(rule, source);
+    const built = run(process.execPath, [join(root, "tools/build.mjs"), "--root", cwd], { cwd, status: 2 });
+    assert.equal(built.stdout, "");
+    assert.match(built.stderr, new RegExp(`^rulecheck build: \\.rulecheck/rules/web\\.rule\\.ts:${reason}`));
+  }
 });
