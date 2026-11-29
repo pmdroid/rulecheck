@@ -219,6 +219,8 @@ pub struct Span {
     pub end: usize,
 }
 
+type LocatedHit = (Location, Option<Span>, Option<String>);
+
 pub struct CompiledRule {
     pub id: String,
     /// The rule's `kind`, as written in the policy.
@@ -1041,7 +1043,7 @@ impl Matcher {
     pub fn location(&self, path: &str, content: Option<&str>) -> Result<Option<Location>> {
         Ok(self
             .find(path, content, &mut Trees::default())?
-            .map(|(location, _)| location))
+            .map(|(location, ..)| location))
     }
 
     /// The first match as a one-based line and Unicode scalar column, plus its
@@ -1053,23 +1055,32 @@ impl Matcher {
         path: &str,
         content: Option<&str>,
         trees: &mut Trees,
-    ) -> Result<Option<(Location, Option<Span>)>> {
+    ) -> Result<Option<LocatedHit>> {
         let Some(content) = content else {
-            return Ok(matches!(self, Self::ForbiddenPath)
-                .then_some((Location { line: 1, column: 1 }, None)));
+            return Ok(matches!(self, Self::ForbiddenPath).then_some((
+                Location { line: 1, column: 1 },
+                None,
+                None,
+            )));
         };
-        let span = match self {
-            Self::Literal(value) => content.find(value).map(|start| Span {
-                start,
-                end: start + value.len(),
+        let hit: Option<crate::operators::Hit> = match self {
+            Self::Literal(value) => content.find(value).map(|start| {
+                Span {
+                    start,
+                    end: start + value.len(),
+                }
+                .into()
             }),
-            Self::Regex(regex) => regex.find(content).map(|found| Span {
-                start: found.start(),
-                end: found.end(),
+            Self::Regex(regex) => regex.find(content).map(|found| {
+                Span {
+                    start: found.start(),
+                    end: found.end(),
+                }
+                .into()
             }),
             Self::Syntax(selector) => selector.find(path, content, trees)?,
             Self::Structured(structure) => structure.find_all(path, content, 1)?.into_iter().next(),
-            Self::ForbiddenPath => return Ok(Some((Location { line: 1, column: 1 }, None))),
+            Self::ForbiddenPath => return Ok(Some((Location { line: 1, column: 1 }, None, None))),
             Self::Consistency(_) => {
                 return Err("consistency rules are judged across files, not per file".into());
             }
@@ -1077,6 +1088,7 @@ impl Matcher {
                 Self::unignored(pattern, filter, path, content, trees, 1)?
                     .into_iter()
                     .next()
+                    .map(Into::into)
             }
             Self::Requires {
                 trigger,
@@ -1088,7 +1100,7 @@ impl Matcher {
                     .filter(|_| !requirement.is_met(content)));
             }
         };
-        Ok(span.map(|span| (locate(content, span.start), Some(span))))
+        Ok(hit.map(|hit| (locate(content, hit.span.start), Some(hit.span), hit.message)))
     }
 
     /// Why this matcher cannot report every match, or `None` when it can.
@@ -1132,13 +1144,16 @@ impl Matcher {
         content: Option<&str>,
         limit: usize,
         trees: &mut Trees,
-    ) -> Result<Vec<(Location, Option<Span>)>> {
-        let spans: Vec<Span> = match (self, content) {
+    ) -> Result<Vec<LocatedHit>> {
+        let hits: Vec<crate::operators::Hit> = match (self, content) {
             (Self::Literal(_) | Self::Regex(_), Some(content)) => {
-                self.spans(content).take(limit).collect()
+                self.spans(content).take(limit).map(Into::into).collect()
             }
             (Self::Contextual { pattern, filter }, Some(content)) => {
                 Self::unignored(pattern, filter, path, content, trees, limit)?
+                    .into_iter()
+                    .map(Into::into)
+                    .collect()
             }
             (
                 Self::Requires {
@@ -1169,9 +1184,10 @@ impl Matcher {
         let content = content.unwrap_or_default();
         // Matches ascend, so lines and columns are counted in one pass.
         let (mut offset, mut line, mut column) = (0, 1, 1);
-        Ok(spans
+        Ok(hits
             .into_iter()
-            .map(|span| {
+            .map(|hit| {
+                let span = hit.span;
                 let skipped = &content[offset..span.start];
                 match skipped.rfind('\n') {
                     Some(last) => {
@@ -1181,7 +1197,7 @@ impl Matcher {
                     None => column += skipped.chars().count(),
                 }
                 offset = span.start;
-                (Location { line, column }, Some(span))
+                (Location { line, column }, Some(span), hit.message)
             })
             .collect())
     }

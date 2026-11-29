@@ -2,6 +2,7 @@ mod baseline;
 mod consistency;
 mod dialect;
 mod message;
+mod operators;
 mod policy;
 mod repository;
 mod structured;
@@ -788,7 +789,7 @@ fn test(rules: &[&CompiledRule]) -> bool {
                         true => rule
                             .matcher
                             .find_all(&fixture.path, content, usize::MAX, &mut Trees::default())
-                            .map(|found| found.into_iter().map(|(at, _)| at).collect()),
+                            .map(|found| found.into_iter().map(|(at, ..)| at).collect()),
                         false => Ok(Vec::new()),
                     };
                     actual.map(|actual: Vec<Location>| {
