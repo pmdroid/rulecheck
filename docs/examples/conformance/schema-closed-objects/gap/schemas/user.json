@@ -1,0 +1,17 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "name": { "type": "string" },
+    "address": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "geo": {
+          "type": "object",
+          "properties": { "lat": { "type": "number" } }
+        }
+      }
+    }
+  }
+}

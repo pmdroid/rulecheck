@@ -1,0 +1,967 @@
+{
+  "matrixVersion": 1,
+  "intents": [
+    {
+      "id": "paths/no-env-files",
+      "intent": "No environment file is committed anywhere, except .env.example templates.",
+      "status": "exact",
+      "tool": "forbidden-path",
+      "covers": ["absence", "scoped-exception"],
+      "formats": ["paths", "multi-file"],
+      "dir": "env-files",
+      "confounders": [
+        ".env.example at the root and in a service",
+        "docs/env.md that names .env",
+        "a source file whose string is \".env\""
+      ],
+      "cases": [
+        { "name": "pass", "overlays": ["pass"], "intended": "clean" },
+        {
+          "name": "violation",
+          "overlays": ["pass", "violation"],
+          "intended": "violation",
+          "commit": true,
+          "stdout": [
+            ".env:1:1: [paths/no-env-files] Remove the environment file from Git; commit a .env.example template instead.",
+            "services/api/.env.local:1:1: [paths/no-env-files] Remove the environment file from Git; commit a .env.example template instead."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "packages/readme-present",
+      "intent": "Every workspace package has a README.md beside its package.json.",
+      "status": "exact",
+      "tool": "consistency",
+      "covers": ["presence", "relation", "path-extraction"],
+      "formats": ["paths", "multi-file"],
+      "dir": "package-readme",
+      "confounders": ["a README in a package's docs/ subdirectory", "a package.json outside packages/"],
+      "cases": [
+        { "name": "pass", "overlays": ["pass"], "intended": "clean" },
+        {
+          "name": "violation",
+          "overlays": ["pass", "violation"],
+          "intended": "violation",
+          "commit": true,
+          "stdout": [
+            "packages/cli/package.json:1:1: [packages/readme-present] \"cli\" is in packages but not in readmes. Add packages/<name>/README.md beside the package's package.json."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "source/no-staging-host",
+      "intent": "Source code never hard-codes the staging host; only the environment definitions name it.",
+      "status": "exact",
+      "tool": "text",
+      "covers": ["absence", "scoped-exception"],
+      "formats": ["code"],
+      "dir": "staging-host",
+      "confounders": ["the host in src/config/environments/", "the host in docs outside the scope"],
+      "cases": [
+        { "name": "pass", "overlays": ["pass"], "intended": "clean" },
+        {
+          "name": "violation",
+          "overlays": ["pass", "violation"],
+          "intended": "violation",
+          "commit": true,
+          "stdout": [
+            "src/api.ts:3:30: [source/no-staging-host] Read the host from the environment configuration in src/config/environments."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "source/no-ts-ignore",
+      "intent": "No @ts-ignore directive in TypeScript; @ts-expect-error is allowed.",
+      "status": "exact",
+      "tool": "text",
+      "covers": ["absence", "scoped-exception", "malformed"],
+      "formats": ["code"],
+      "dir": "ts-ignore",
+      "confounders": [
+        "@ts-ignore inside a string and a template string",
+        "a comment that mentions @ts-ignore after other words",
+        "@ts-expect-error"
+      ],
+      "cases": [
+        { "name": "pass", "overlays": ["pass"], "intended": "clean" },
+        {
+          "name": "violation",
+          "overlays": ["pass", "violation"],
+          "intended": "violation",
+          "commit": true,
+          "stdout": [
+            "src/parse.ts:6:3: [source/no-ts-ignore] Use @ts-expect-error with a reason, or fix the type error."
+          ]
+        },
+        {
+          "name": "malformed",
+          "overlays": ["pass", "malformed"],
+          "intended": "incomplete",
+          "stderr": [
+            "rulecheck: [source/no-ts-ignore] src/parse.ts: ignoreInside cannot classify the match: cannot parse as TypeScript near 3:26; fix the syntax or narrow the path scope"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "source/no-todo-in-function-bodies",
+      "intent": "TODO comments must not sit inside function bodies; a module-level TODO is allowed.",
+      "status": "partial",
+      "tool": "text",
+      "covers": ["absence", "scoped-exception"],
+      "formats": ["code"],
+      "dir": "todo-in-body",
+      "confounders": ["TODO inside a string in a function body"],
+      "gap": "A text rule cannot keep only matches inside a function body, and a syntax selector cannot keep only comments whose text says TODO. The text rule also reports a module-level TODO.",
+      "proposal": "selector-text-filter",
+      "cases": [
+        { "name": "pass", "overlays": ["pass"], "intended": "clean" },
+        {
+          "name": "violation",
+          "overlays": ["pass", "violation"],
+          "intended": "violation",
+          "commit": true,
+          "stdout": [
+            "src/report.ts:2:6: [source/no-todo-in-function-bodies] Do the work now, or move the TODO to an issue and link it from the module header."
+          ]
+        },
+        {
+          "name": "gap",
+          "overlays": ["pass", "gap"],
+          "intended": "clean",
+          "actual": "violation",
+          "stdout": [
+            "src/plan.ts:1:4: [source/no-todo-in-function-bodies] Do the work now, or move the TODO to an issue and link it from the module header."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ci/permissions-declared",
+      "intent": "Every workflow declares a top-level permissions block.",
+      "status": "exact",
+      "tool": "structured-yaml",
+      "covers": ["presence", "malformed"],
+      "formats": ["yaml", "multi-file"],
+      "dir": "workflow-permissions",
+      "confounders": [
+        "a job-level permissions block",
+        "a commented-out permissions line",
+        "an empty permissions mapping",
+        "a YAML file outside .github/workflows"
+      ],
+      "cases": [
+        { "name": "pass", "overlays": ["pass"], "intended": "clean" },
+        {
+          "name": "violation",
+          "overlays": ["pass", "violation"],
+          "intended": "violation",
+          "commit": true,
+          "stdout": [
+            ".github/workflows/lint.yml:1:1: [ci/permissions-declared] Add a top-level permissions block, such as permissions: { contents: read }."
+          ]
+        },
+        {
+          "name": "malformed",
+          "overlays": ["pass", "malformed"],
+          "intended": "incomplete",
+          "commit": true,
+          "stderr": [
+            "rulecheck: [ci/permissions-declared] .github/workflows/lint.yml: duplicate YAML key \"permissions\" at 7:1; remove one of them, since a tool may read either value"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ci/dependabot-covers-actions",
+      "intent": "Dependabot's updates list has an entry for the github-actions ecosystem.",
+      "status": "exact",
+      "tool": "structured-yaml",
+      "covers": ["presence", "collection"],
+      "formats": ["yaml"],
+      "dir": "dependabot-actions",
+      "confounders": ["a quoted \"github-actions\" value", "github-actions in a comment and in another entry's directory"],
+      "cases": [
+        { "name": "pass", "overlays": ["pass"], "intended": "clean" },
+        {
+          "name": "violation",
+          "overlays": ["pass", "violation"],
+          "intended": "violation",
+          "commit": true,
+          "stdout": [
+            ".github/dependabot.yml:3:3: [ci/dependabot-covers-actions] Add an updates entry with package-ecosystem: github-actions."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ci/self-hosted-timeout",
+      "intent": "A job on a self-hosted runner sets timeout-minutes.",
+      "status": "partial",
+      "tool": "structured-yaml",
+      "covers": ["conditional", "collection"],
+      "formats": ["yaml"],
+      "dir": "self-hosted-timeout",
+      "confounders": ["a hosted job without a timeout", "runs-on: self-hosted in a step comment"],
+      "gap": "where compares one scalar, so a job with a label list such as runs-on: [self-hosted, linux] is left out and passes.",
+      "proposal": "where-contains",
+      "cases": [
+        { "name": "pass", "overlays": ["pass"], "intended": "clean" },
+        {
+          "name": "violation",
+          "overlays": ["pass", "violation"],
+          "intended": "violation",
+          "commit": true,
+          "stdout": [
+            ".github/workflows/ci.yml:12:3: [ci/self-hosted-timeout] Set timeout-minutes on every job that runs on a self-hosted runner."
+          ]
+        },
+        { "name": "gap", "overlays": ["pass", "gap"], "intended": "violation", "actual": "clean" }
+      ]
+    },
+    {
+      "id": "packages/engines-node",
+      "intent": "Every workspace package declares engines.node as a version range string.",
+      "status": "exact",
+      "tool": "structured-json",
+      "covers": ["presence", "malformed"],
+      "formats": ["json", "multi-file"],
+      "dir": "engines-node",
+      "confounders": [
+        "the root package.json, outside the scope",
+        "engines.node named in a description string",
+        "engines with only npm"
+      ],
+      "cases": [
+        { "name": "pass", "overlays": ["pass"], "intended": "clean" },
+        {
+          "name": "violation",
+          "overlays": ["pass", "violation"],
+          "intended": "violation",
+          "commit": true,
+          "stdout": [
+            "packages/api/package.json:3:14: [packages/engines-node-present] Declare the supported Node.js range in engines.node.",
+            "packages/ui/package.json:4:24: [packages/engines-node-range] Set engines.node to a version range string such as \">=24\"."
+          ]
+        },
+        {
+          "name": "malformed",
+          "overlays": ["pass", "malformed"],
+          "intended": "incomplete",
+          "commit": true,
+          "stderr": [
+            "rulecheck: [packages/engines-node-present] packages/api/package.json: cannot parse as JSON near 5:3: key must be a string; fix the syntax or narrow the path scope"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "packages/tsconfig-strict",
+      "intent": "Every package's tsconfig.json sets compilerOptions.strict to true.",
+      "status": "partial",
+      "tool": "structured-json",
+      "covers": ["malformed"],
+      "formats": ["json"],
+      "dir": "tsconfig-strict",
+      "confounders": ["\"strict\": \"true\", a string, is a violation"],
+      "gap": "tsconfig.json is JSONC. A file with a comment or a trailing comma is not strict JSON, so the check exits 2 for it, even when strict is true.",
+      "proposal": "jsonc-parser",
+      "cases": [
+        { "name": "pass", "overlays": ["pass"], "intended": "clean" },
+        {
+          "name": "violation",
+          "overlays": ["pass", "violation"],
+          "intended": "violation",
+          "commit": true,
+          "stdout": [
+            "packages/ui/tsconfig.json:4:15: [packages/tsconfig-strict] Set \"strict\": true, a boolean, under compilerOptions."
+          ]
+        },
+        {
+          "name": "gap",
+          "overlays": ["pass", "gap"],
+          "intended": "clean",
+          "actual": "incomplete",
+          "stderr": [
+            "rulecheck: [packages/tsconfig-strict] packages/api/tsconfig.json: cannot parse as JSON near 2:3: key must be a string; fix the syntax or narrow the path scope"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "schemas/closed-objects",
+      "intent": "Every object schema in a request schema, at any depth, sets additionalProperties.",
+      "status": "partial",
+      "tool": "structured-json",
+      "covers": ["conditional", "collection"],
+      "formats": ["json"],
+      "dir": "schema-closed-objects",
+      "confounders": ["a string property, which needs no additionalProperties"],
+      "gap": "A structure path has a fixed depth. The rule checks objects one level below the root; an object nested under properties.<name>.properties passes unchecked.",
+      "proposal": "named-key-descendant",
+      "cases": [
+        { "name": "pass", "overlays": ["pass"], "intended": "clean" },
+        {
+          "name": "violation",
+          "overlays": ["violation"],
+          "intended": "violation",
+          "commit": true,
+          "stdout": ["schemas/user.json:6:5: [schemas/closed-objects] Set additionalProperties on the object schema."]
+        },
+        { "name": "gap", "overlays": ["gap"], "intended": "violation", "actual": "clean" }
+      ]
+    },
+    {
+      "id": "docs/error-codes-documented",
+      "intent": "Every error code the source throws has a section in docs/errors.md.",
+      "status": "partial",
+      "tool": "consistency",
+      "covers": ["relation", "text-extraction", "scoped-exception"],
+      "formats": ["code", "multi-file"],
+      "dir": "error-codes",
+      "confounders": [
+        "a code thrown only in an excluded test file",
+        "a documented code that is no longer thrown",
+        "a code named in prose, not a heading"
+      ],
+      "gap": "A text extract reads comments too, so a commented-out throw counts as a thrown code.",
+      "proposal": "extract-skips-comments",
+      "cases": [
+        { "name": "pass", "overlays": ["pass"], "intended": "clean" },
+        {
+          "name": "violation",
+          "overlays": ["pass", "violation"],
+          "intended": "violation",
+          "commit": true,
+          "stdout": [
+            "src/quota.ts:4:37: [docs/error-codes-documented] \"E_QUOTA\" is in thrown but not in documented. Add a ## <CODE> section to docs/errors.md for every error code the source throws."
+          ]
+        },
+        {
+          "name": "gap",
+          "overlays": ["pass", "gap"],
+          "intended": "clean",
+          "actual": "violation",
+          "stdout": [
+            "src/legacy.ts:2:26: [docs/error-codes-documented] \"E_LEGACY\" is in thrown but not in documented. Add a ## <CODE> section to docs/errors.md for every error code the source throws."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "docs/flags-documented",
+      "intent": "Every feature flag in config/flags.yml has a page docs/flags/<flag>.md.",
+      "status": "exact",
+      "tool": "consistency",
+      "covers": ["relation", "path-extraction", "malformed"],
+      "formats": ["yaml", "multi-file"],
+      "dir": "flag-docs",
+      "confounders": ["the same name as a key of another mapping", "a page for a removed flag"],
+      "cases": [
+        { "name": "pass", "overlays": ["pass"], "intended": "clean" },
+        {
+          "name": "violation",
+          "overlays": ["pass", "violation"],
+          "intended": "violation",
+          "commit": true,
+          "stdout": [
+            "config/flags.yml:8:3: [docs/flags-documented] \"fast-export\" is in flags but not in pages. Add docs/flags/<flag>.md for every flag in config/flags.yml."
+          ]
+        },
+        {
+          "name": "malformed",
+          "overlays": ["pass", "malformed"],
+          "intended": "incomplete",
+          "stderr": [
+            "rulecheck: [docs/flags-documented] config/flags.yml: scope \"flags\": the structure path reaches a YAML alias at 4:8; Rulecheck does not expand aliases, so write the value out or narrow the path scope"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "ci/needs-known-jobs",
+      "intent": "Every job a workflow job needs is a job of the same workflow.",
+      "status": "partial",
+      "tool": "consistency",
+      "covers": ["relation", "collection"],
+      "formats": ["yaml", "multi-file"],
+      "dir": "workflow-needs",
+      "gap": "Consistency compares all files of a scope together, so a need that names a job of another workflow passes. The sequence path also skips the scalar form needs: <job>.",
+      "proposal": "document-local-subset",
+      "cases": [
+        { "name": "pass", "overlays": ["pass"], "intended": "clean" },
+        {
+          "name": "violation",
+          "overlays": ["pass", "violation"],
+          "intended": "violation",
+          "commit": true,
+          "stdout": [
+            ".github/workflows/ci.yml:15:9: [ci/needs-known-jobs] \"package\" is in needed but not in jobs. Name a job of this workflow in needs, or add the job."
+          ]
+        },
+        {
+          "name": "gap-other-file",
+          "overlays": ["pass", "gap-other-file"],
+          "intended": "violation",
+          "actual": "clean"
+        },
+        {
+          "name": "gap-scalar",
+          "overlays": ["pass", "gap-scalar"],
+          "intended": "violation",
+          "actual": "clean"
+        }
+      ]
+    },
+    {
+      "id": "compose/depends-on-defined",
+      "intent": "Every service a Compose service depends on is defined in the same docker-compose.yml.",
+      "status": "exact",
+      "tool": "consistency",
+      "covers": ["relation", "collection"],
+      "formats": ["yaml"],
+      "dir": "compose-depends-on",
+      "confounders": [
+        "docker-compose.override.yml, outside the scope, naming a service defined elsewhere",
+        "both the list and the mapping form of depends_on"
+      ],
+      "cases": [
+        { "name": "pass", "overlays": ["pass"], "intended": "clean" },
+        {
+          "name": "violation",
+          "overlays": ["pass", "violation"],
+          "intended": "violation",
+          "commit": true,
+          "stdout": [
+            "docker-compose.yml:6:22: [compose/depends-on-list] \"cache\" is in dependencies but not in services. Define the service in docker-compose.yml or drop it from depends_on.",
+            "docker-compose.yml:10:7: [compose/depends-on-map] \"queue\" is in dependencies but not in services. Define the service in docker-compose.yml or drop it from depends_on."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "k8s/no-privileged-containers",
+      "intent": "No container in a Kubernetes manifest runs privileged.",
+      "status": "partial",
+      "tool": "structured-yaml",
+      "covers": ["absence", "collection"],
+      "formats": ["yaml"],
+      "dir": "privileged-containers",
+      "confounders": [
+        "privileged: false",
+        "\"privileged: true\" inside an annotation string",
+        "a second YAML document in the same file"
+      ],
+      "gap": "Containers sit at a different depth in each workload kind. One rule per kind covers Pod and Deployment; a CronJob passes unchecked.",
+      "proposal": "named-key-descendant",
+      "cases": [
+        { "name": "pass", "overlays": ["pass"], "intended": "clean" },
+        {
+          "name": "violation",
+          "overlays": ["pass", "violation"],
+          "intended": "violation",
+          "commit": true,
+          "stdout": [
+            "deploy/app.yaml:16:25: [k8s/deployment-not-privileged] Drop securityContext.privileged, or grant the one capability the container needs."
+          ]
+        },
+        { "name": "gap", "overlays": ["pass", "gap"], "intended": "violation", "actual": "clean" }
+      ]
+    },
+    {
+      "id": "infra/no-public-acl",
+      "intent": "No Terraform configuration grants a public canned ACL.",
+      "status": "partial",
+      "tool": "text",
+      "covers": ["absence"],
+      "formats": ["hcl"],
+      "dir": "terraform-public-acl",
+      "confounders": ["acl = \"private\"", "a # comment naming public-read"],
+      "gap": "Without an HCL parser the text rule also matches inside a /* */ comment, and an ACL from a variable passes whatever the variable holds.",
+      "proposal": "static-hcl",
+      "cases": [
+        { "name": "pass", "overlays": ["pass"], "intended": "clean" },
+        {
+          "name": "violation",
+          "overlays": ["pass", "violation"],
+          "intended": "violation",
+          "commit": true,
+          "stdout": [
+            "infra/storage.tf:3:1: [infra/no-public-acl] Use acl = \"private\" and grant access with a bucket policy."
+          ]
+        },
+        {
+          "name": "gap-block-comment",
+          "overlays": ["pass", "gap-block-comment"],
+          "intended": "clean",
+          "actual": "violation",
+          "stdout": [
+            "infra/storage.tf:5:1: [infra/no-public-acl] Use acl = \"private\" and grant access with a bucket policy."
+          ]
+        },
+        {
+          "name": "gap-variable",
+          "overlays": ["pass", "gap-variable"],
+          "intended": "incomplete",
+          "actual": "clean"
+        }
+      ]
+    },
+    {
+      "id": "infra/module-version",
+      "intent": "Every Terraform module block pins a version.",
+      "status": "partial",
+      "tool": "text",
+      "covers": ["presence", "conditional"],
+      "formats": ["hcl"],
+      "gap": "requires is file-wide, so one pinned module excuses an unpinned one in the same file.",
+      "proposal": "static-hcl",
+      "dir": "terraform-module-version",
+      "cases": [
+        { "name": "pass", "overlays": ["pass"], "intended": "clean" },
+        {
+          "name": "violation",
+          "overlays": ["pass", "violation"],
+          "intended": "violation",
+          "commit": true,
+          "stdout": ["infra/dns.tf:1:1: [infra/module-version] Pin version in every module block."]
+        },
+        { "name": "gap", "overlays": ["gap"], "intended": "violation", "actual": "clean" }
+      ]
+    },
+    {
+      "id": "source/no-new-todo",
+      "intent": "Adopt a TODO ban on a codebase with existing TODOs: a change that adds a TODO to a file fails.",
+      "status": "exact",
+      "tool": "baseline",
+      "covers": ["existing-debt"],
+      "formats": ["code", "multi-file"],
+      "dir": "todo-baseline",
+      "args": ["--baseline", ".rulecheck/baseline.json"],
+      "confounders": ["files that keep exactly their recorded count", "a lowercase todo identifier"],
+      "cases": [
+        { "name": "pass", "overlays": ["pass"], "intended": "clean" },
+        {
+          "name": "violation",
+          "overlays": ["pass", "violation"],
+          "intended": "violation",
+          "commit": true,
+          "stdout": [
+            "src/a.ts:1:4: [source/no-todo] Do the work now, or file an issue instead of a TODO.",
+            "src/a.ts:3:44: [source/no-todo] Do the work now, or file an issue instead of a TODO.",
+            "src/a.ts:5:4: [source/no-todo] Do the work now, or file an issue instead of a TODO.",
+            "src/a.ts: [source/no-todo] 3 findings, baseline allows 2"
+          ]
+        },
+        {
+          "name": "new-file",
+          "overlays": ["pass", "new-file"],
+          "intended": "violation",
+          "commit": true,
+          "stdout": [
+            "src/c.ts:1:24: [source/no-todo] Do the work now, or file an issue instead of a TODO.",
+            "src/c.ts: [source/no-todo] 1 finding, baseline allows 0"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "source/no-replaced-todo",
+      "intent": "Under a baseline, a change that fixes one TODO and adds another in the same file still fails.",
+      "status": "partial",
+      "tool": "baseline",
+      "covers": ["existing-debt"],
+      "formats": ["code"],
+      "dir": "todo-baseline",
+      "args": ["--baseline", ".rulecheck/baseline.json"],
+      "gap": "A baseline stores counts per rule and path, so an equal-count replacement passes.",
+      "proposal": "finding-level-baseline",
+      "cases": [
+        { "name": "gap", "overlays": ["pass", "gap"], "intended": "violation", "actual": "clean" }
+      ]
+    },
+    {
+      "id": "imports/ui-not-db-from-clause",
+      "intent": "UI modules under src/ui/ never import src/db/ by a relative path; src/shared/ and src/ui/db/ are allowed.",
+      "status": "partial",
+      "tool": "text regex, one rule per depth",
+      "covers": ["absence", "relation", "scoped-exception"],
+      "formats": ["code", "multi-file"],
+      "dir": "import-boundary",
+      "rules": "rules-from-clause",
+      "confounders": [
+        "a permitted ../shared import",
+        "./db/rows and ../db/rows that resolve inside src/ui/",
+        "the path in a comment and in an unrelated string",
+        "src/api/ importing src/db/, outside the scope"
+      ],
+      "gap": "A literal dynamic import has no from clause and passes, and every directory depth needs its own rule.",
+      "proposal": "relative-reference",
+      "cases": [
+        { "name": "pass", "overlays": ["pass"], "intended": "clean" },
+        {
+          "name": "static",
+          "overlays": ["pass", "static"],
+          "intended": "violation",
+          "commit": true,
+          "stdout": [
+            "src/ui/report.ts:1:18: [imports/ui-no-db-depth-1] Call src/db through the API layer instead of importing it from UI code."
+          ]
+        },
+        {
+          "name": "reexport",
+          "overlays": ["pass", "reexport"],
+          "intended": "violation",
+          "stdout": [
+            "src/ui/index.ts:1:18: [imports/ui-no-db-depth-1] Call src/db through the API layer instead of importing it from UI code."
+          ]
+        },
+        {
+          "name": "dynamic",
+          "overlays": ["pass", "dynamic"],
+          "intended": "violation",
+          "actual": "clean",
+          "note": "src/ui/lazy.ts has no from clause, so nothing is reported."
+        },
+        {
+          "name": "deep",
+          "overlays": ["pass", "deep"],
+          "intended": "violation",
+          "stdout": [
+            "src/ui/widgets/table.ts:1:18: [imports/ui-no-db-depth-2] Call src/db through the API layer instead of importing it from UI code."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "imports/ui-not-db-quoted-path",
+      "intent": "UI modules under src/ui/ never import src/db/ by a relative path; src/shared/ and src/ui/db/ are allowed.",
+      "status": "partial",
+      "tool": "text regex",
+      "covers": ["absence", "relation", "scoped-exception"],
+      "formats": ["code", "multi-file"],
+      "dir": "import-boundary",
+      "rules": "rules-quoted-path",
+      "confounders": [
+        "a permitted ../shared import",
+        "./db/rows and ../db/rows that resolve inside src/ui/",
+        "the path in a comment and in an unrelated string",
+        "src/api/ importing src/db/, outside the scope"
+      ],
+      "gap": "The path is not resolved, so ../db/ from src/ui/widgets/ (src/ui/db/) is reported, and so is an unrelated string that quotes the path.",
+      "proposal": "relative-reference",
+      "cases": [
+        {
+          "name": "pass",
+          "overlays": ["pass"],
+          "intended": "clean",
+          "actual": "violation",
+          "stdout": [
+            "src/ui/app.ts:4:51: [imports/ui-no-db-path] Call src/db through the API layer instead of importing it from UI code.",
+            "src/ui/widgets/list.ts:1:22: [imports/ui-no-db-path] Call src/db through the API layer instead of importing it from UI code."
+          ]
+        },
+        {
+          "name": "static",
+          "overlays": ["pass", "static"],
+          "intended": "violation",
+          "commit": true,
+          "stdout": [
+            "src/ui/app.ts:4:51: [imports/ui-no-db-path] Call src/db through the API layer instead of importing it from UI code.",
+            "src/ui/report.ts:1:23: [imports/ui-no-db-path] Call src/db through the API layer instead of importing it from UI code.",
+            "src/ui/widgets/list.ts:1:22: [imports/ui-no-db-path] Call src/db through the API layer instead of importing it from UI code."
+          ],
+          "note": "Also reports the two pass overmatches."
+        },
+        {
+          "name": "reexport",
+          "overlays": ["pass", "reexport"],
+          "intended": "violation",
+          "stdout": [
+            "src/ui/app.ts:4:51: [imports/ui-no-db-path] Call src/db through the API layer instead of importing it from UI code.",
+            "src/ui/index.ts:1:23: [imports/ui-no-db-path] Call src/db through the API layer instead of importing it from UI code.",
+            "src/ui/widgets/list.ts:1:22: [imports/ui-no-db-path] Call src/db through the API layer instead of importing it from UI code."
+          ],
+          "note": "Also reports the two pass overmatches."
+        },
+        {
+          "name": "dynamic",
+          "overlays": ["pass", "dynamic"],
+          "intended": "violation",
+          "stdout": [
+            "src/ui/app.ts:4:51: [imports/ui-no-db-path] Call src/db through the API layer instead of importing it from UI code.",
+            "src/ui/lazy.ts:1:34: [imports/ui-no-db-path] Call src/db through the API layer instead of importing it from UI code.",
+            "src/ui/widgets/list.ts:1:22: [imports/ui-no-db-path] Call src/db through the API layer instead of importing it from UI code."
+          ],
+          "note": "Also reports the two pass overmatches."
+        },
+        {
+          "name": "deep",
+          "overlays": ["pass", "deep"],
+          "intended": "violation",
+          "stdout": [
+            "src/ui/app.ts:4:51: [imports/ui-no-db-path] Call src/db through the API layer instead of importing it from UI code.",
+            "src/ui/widgets/list.ts:1:22: [imports/ui-no-db-path] Call src/db through the API layer instead of importing it from UI code.",
+            "src/ui/widgets/table.ts:1:23: [imports/ui-no-db-path] Call src/db through the API layer instead of importing it from UI code."
+          ],
+          "note": "Also reports the two pass overmatches."
+        }
+      ]
+    },
+    {
+      "id": "imports/ui-not-db-syntax",
+      "intent": "UI modules under src/ui/ never import src/db/ by a relative path; src/shared/ and src/ui/db/ are allowed.",
+      "status": "partial",
+      "tool": "syntax selector",
+      "covers": ["absence", "relation", "scoped-exception"],
+      "formats": ["code", "multi-file"],
+      "dir": "import-boundary",
+      "rules": "rules-syntax",
+      "confounders": [
+        "a permitted ../shared import",
+        "./db/rows and ../db/rows that resolve inside src/ui/",
+        "the path in a comment and in an unrelated string",
+        "src/api/ importing src/db/, outside the scope"
+      ],
+      "gap": "The selector finds real import and re-export sources but can't keep only those that name src/db/, so permitted imports are reported; a dynamic import is a call and passes.",
+      "proposal": "selector-text-filter",
+      "cases": [
+        {
+          "name": "pass",
+          "overlays": ["pass"],
+          "intended": "clean",
+          "actual": "violation",
+          "stdout": [
+            "src/ui/app.ts:1:24: [imports/ui-relative-imports] Call src/db through the API layer instead of importing it from UI code.",
+            "src/ui/widgets/list.ts:1:22: [imports/ui-relative-imports] Call src/db through the API layer instead of importing it from UI code."
+          ]
+        },
+        {
+          "name": "static",
+          "overlays": ["pass", "static"],
+          "intended": "violation",
+          "commit": true,
+          "stdout": [
+            "src/ui/app.ts:1:24: [imports/ui-relative-imports] Call src/db through the API layer instead of importing it from UI code.",
+            "src/ui/report.ts:1:23: [imports/ui-relative-imports] Call src/db through the API layer instead of importing it from UI code.",
+            "src/ui/widgets/list.ts:1:22: [imports/ui-relative-imports] Call src/db through the API layer instead of importing it from UI code."
+          ],
+          "note": "Also reports the permitted imports in pass."
+        },
+        {
+          "name": "reexport",
+          "overlays": ["pass", "reexport"],
+          "intended": "violation",
+          "stdout": [
+            "src/ui/app.ts:1:24: [imports/ui-relative-imports] Call src/db through the API layer instead of importing it from UI code.",
+            "src/ui/index.ts:1:23: [imports/ui-relative-imports] Call src/db through the API layer instead of importing it from UI code.",
+            "src/ui/widgets/list.ts:1:22: [imports/ui-relative-imports] Call src/db through the API layer instead of importing it from UI code."
+          ],
+          "note": "Also reports the permitted imports in pass."
+        },
+        {
+          "name": "dynamic",
+          "overlays": ["pass", "dynamic"],
+          "intended": "violation",
+          "stdout": [
+            "src/ui/app.ts:1:24: [imports/ui-relative-imports] Call src/db through the API layer instead of importing it from UI code.",
+            "src/ui/widgets/list.ts:1:22: [imports/ui-relative-imports] Call src/db through the API layer instead of importing it from UI code."
+          ],
+          "note": "Exits 1 only for the permitted imports in pass; src/ui/lazy.ts is not reported."
+        },
+        {
+          "name": "deep",
+          "overlays": ["pass", "deep"],
+          "intended": "violation",
+          "stdout": [
+            "src/ui/app.ts:1:24: [imports/ui-relative-imports] Call src/db through the API layer instead of importing it from UI code.",
+            "src/ui/widgets/list.ts:1:22: [imports/ui-relative-imports] Call src/db through the API layer instead of importing it from UI code.",
+            "src/ui/widgets/table.ts:1:23: [imports/ui-relative-imports] Call src/db through the API layer instead of importing it from UI code."
+          ],
+          "note": "Also reports the permitted imports in pass."
+        }
+      ]
+    },
+    {
+      "id": "packages/module-type",
+      "intent": "A package that declares \"type\" sets it to the string \"module\" or \"commonjs\".",
+      "status": "exact",
+      "tool": "structured-json",
+      "covers": ["presence", "conditional"],
+      "formats": ["json", "multi-file"],
+      "dir": "package-type",
+      "confounders": [
+        "a package without type",
+        "the root package.json, outside the scope",
+        "module and commonjs in a description string"
+      ],
+      "cases": [
+        { "name": "pass", "overlays": ["pass"], "intended": "clean" },
+        {
+          "name": "violation",
+          "overlays": ["pass", "violation"],
+          "intended": "violation",
+          "commit": true,
+          "stdout": [
+            "packages/api/package.json:3:11: [packages/module-type] Set \"type\" to \"module\" or \"commonjs\".",
+            "packages/cli/package.json:3:11: [packages/module-type] Set \"type\" to \"module\" or \"commonjs\"."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "packages/exports-match-dist",
+      "intent": "Each \"./<name>\" entry of a package's exports map points at \"./dist/<name>.js\".",
+      "status": "partial",
+      "tool": "consistency",
+      "covers": ["relation", "text-extraction"],
+      "formats": ["json"],
+      "dir": "export-map",
+      "gap": "No expected value can be built from a key. Comparing the set of names with the set of targets misses two entries that swap their targets.",
+      "proposal": "derived-expected-value",
+      "cases": [
+        { "name": "pass", "overlays": ["pass"], "intended": "clean" },
+        {
+          "name": "violation",
+          "overlays": ["pass", "violation"],
+          "intended": "violation",
+          "commit": true,
+          "stdout": [
+            "packages/ui/package.json:6:8: [packages/exports-match-dist] \"modal\" is in entries but not in targets. Point each \"./<name>\" export at \"./dist/<name>.js\".",
+            "packages/ui/package.json:6:24: [packages/exports-match-dist] \"dialog\" is in targets but not in entries. Point each \"./<name>\" export at \"./dist/<name>.js\"."
+          ]
+        },
+        { "name": "gap", "overlays": ["pass", "gap"], "intended": "violation", "actual": "clean" }
+      ]
+    },
+    {
+      "id": "config/one-default-backend",
+      "intent": "Exactly one backend in config/backends.yml is the default.",
+      "status": "partial",
+      "tool": "structured-yaml",
+      "covers": ["collection", "presence"],
+      "formats": ["yaml"],
+      "dir": "default-backend",
+      "confounders": ["default: false", "default: true in a comment"],
+      "gap": "present with where proves at least one default; nothing counts the kept entries, so a second default passes.",
+      "proposal": "collection-assertions",
+      "cases": [
+        { "name": "pass", "overlays": ["pass"], "intended": "clean" },
+        {
+          "name": "violation",
+          "overlays": ["pass", "violation"],
+          "intended": "violation",
+          "commit": true,
+          "stdout": [
+            "config/backends.yml:2:3: [config/one-default-backend] Mark exactly one backend with default: true."
+          ]
+        },
+        { "name": "gap", "overlays": ["pass", "gap"], "intended": "violation", "actual": "clean" }
+      ]
+    },
+    {
+      "id": "deploy/enabled-target",
+      "intent": "At least one deploy target is enabled; a missing or empty targets list has none.",
+      "status": "exact",
+      "tool": "structured-yaml",
+      "covers": ["collection", "presence", "conditional"],
+      "formats": ["yaml"],
+      "dir": "enabled-target",
+      "confounders": ["enabled: true in a comment", "enabled true in another key's value"],
+      "cases": [
+        { "name": "pass", "overlays": ["pass"], "intended": "clean" },
+        {
+          "name": "violation",
+          "overlays": ["pass", "violation"],
+          "intended": "violation",
+          "commit": true,
+          "stdout": [
+            "deploy/targets.yml:3:3: [deploy/enabled-target] Enable at least one target in deploy/targets.yml."
+          ]
+        },
+        {
+          "name": "empty",
+          "overlays": ["pass", "empty"],
+          "intended": "violation",
+          "stdout": [
+            "deploy/targets.yml:1:10: [deploy/enabled-target] Enable at least one target in deploy/targets.yml."
+          ]
+        }
+      ]
+    },
+    {
+      "id": "dataflow/no-untrusted-sql",
+      "intent": "Request input never reaches a SQL query without going through the query builder.",
+      "status": "unsupported",
+      "tool": "none",
+      "covers": ["relation"],
+      "formats": ["code", "multi-file"],
+      "gap": "Needs whole-program taint tracking across calls, assignments and modules. A text or syntax rule sees one file and no values.",
+      "use": "A dataflow analyzer with taint tracking, such as CodeQL or Semgrep's taint mode."
+    },
+    {
+      "id": "types/no-floating-promises",
+      "intent": "Every promise is awaited, returned or explicitly voided.",
+      "status": "unsupported",
+      "tool": "none",
+      "covers": ["absence"],
+      "formats": ["code"],
+      "gap": "Whether an expression is a promise depends on types inferred across files. Syntax selectors see node kinds, not types.",
+      "use": "A type-aware linter, such as typescript-eslint's no-floating-promises."
+    },
+    {
+      "id": "history/no-secret-ever-committed",
+      "intent": "No credential was ever committed, including in commits that later removed it.",
+      "status": "unsupported",
+      "tool": "none",
+      "covers": ["absence"],
+      "formats": ["multi-file"],
+      "gap": "Rulecheck judges one tree, the working tree or one exact commit, never the history behind it.",
+      "use": "A secret scanner that walks Git history, and credential rotation."
+    },
+    {
+      "id": "rendered/helm-image-pinned",
+      "intent": "Every container image a Helm chart renders is pinned by digest.",
+      "status": "unsupported",
+      "tool": "none",
+      "covers": ["presence"],
+      "formats": ["yaml"],
+      "gap": "The image comes from templates and values that only exist after rendering. Rulecheck never renders templates; a template that is not valid YAML cannot be judged and exits 2.",
+      "use": "Render the chart in CI and check the output with a policy tool for Kubernetes manifests."
+    },
+    {
+      "id": "cross-repo/service-registered",
+      "intent": "Every service in this repository is registered in the platform repository's service catalogue.",
+      "status": "unsupported",
+      "tool": "none",
+      "covers": ["relation"],
+      "formats": ["multi-file"],
+      "gap": "Rulecheck reads one checkout and has no network access during evaluation.",
+      "use": "A check in the catalogue repository, or a CI job that has both checkouts."
+    },
+    {
+      "id": "config/unique-service-names",
+      "intent": "Services in one config/services.yml have distinct name values; a name repeated in another file or under another key is fine.",
+      "status": "unsupported",
+      "tool": "none",
+      "covers": ["collection"],
+      "formats": ["yaml"],
+      "gap": "No assertion compares the selected values with each other. A consistency rule removes duplicates before comparing, and a duplicate mapping key exits 2 but names in a list are values, not keys.",
+      "proposal": "collection-assertions",
+      "use": "Until a collection assertion exists, key the services by name, so a repeated name is a duplicate YAML key and the check exits 2, or validate the file with a JSON Schema uniqueItems check."
+    },
+    {
+      "id": "imports/aliases-cycles-dependencies",
+      "intent": "Imports through path aliases, package dependencies and import cycles respect the module boundaries.",
+      "status": "unsupported",
+      "tool": "none",
+      "covers": ["relation"],
+      "formats": ["code", "multi-file"],
+      "gap": "Needs tsconfig path and package resolution, a dependency graph and often types. Rulecheck resolves nothing beyond lexical relative paths in consistency rules.",
+      "use": "A dependency analyzer, such as dependency-cruiser or eslint-plugin-import's no-restricted-paths and no-cycle."
+    }
+  ]
+}

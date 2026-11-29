@@ -1,0 +1,6 @@
+{
+  // TypeScript accepts comments here.
+  "compilerOptions": {
+    "strict": true
+  }
+}

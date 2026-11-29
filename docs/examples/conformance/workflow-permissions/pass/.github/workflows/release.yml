@@ -1,0 +1,11 @@
+on:
+  push:
+    tags: ["v*"]
+permissions: {}
+jobs:
+  publish:
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - run: make release

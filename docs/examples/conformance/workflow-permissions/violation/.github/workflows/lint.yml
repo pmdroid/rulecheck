@@ -1,0 +1,9 @@
+on: push
+# permissions: read-all
+jobs:
+  lint:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - run: make lint

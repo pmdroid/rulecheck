@@ -1,0 +1,11 @@
+on: push
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - run: make lint
+  build:
+    runs-on: self-hosted
+    timeout-minutes: 30
+    steps:
+      - run: make # runs-on: self-hosted without a timeout would hang

@@ -1,0 +1,6 @@
+backends:
+  - name: primary
+    default: true
+  - name: replica
+    default: false
+  - name: archive # default: true once the migration ends

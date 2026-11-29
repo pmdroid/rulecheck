@@ -1,0 +1,7 @@
+{
+  "name": "@acme/ui",
+  "exports": {
+    "./button": "./dist/card.js",
+    "./card": "./dist/button.js"
+  }
+}

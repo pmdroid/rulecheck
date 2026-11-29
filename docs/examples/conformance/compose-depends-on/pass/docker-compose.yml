@@ -1,0 +1,13 @@
+services:
+  db:
+    image: postgres:17
+  cache:
+    image: valkey:8
+  api:
+    image: acme/api
+    depends_on: [db, cache]
+  worker:
+    image: acme/worker
+    depends_on:
+      db:
+        condition: service_healthy

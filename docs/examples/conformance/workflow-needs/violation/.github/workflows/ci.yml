@@ -1,0 +1,18 @@
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: make
+  test:
+    needs: [build]
+    runs-on: ubuntu-latest
+    steps:
+      - run: make test
+  deploy:
+    needs:
+      - test
+      - package
+    runs-on: ubuntu-latest
+    steps:
+      - run: make deploy

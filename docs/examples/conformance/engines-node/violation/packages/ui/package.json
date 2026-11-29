@@ -1,0 +1,5 @@
+{
+  "name": "@acme/ui",
+  "description": "Needs engines.node like every package",
+  "engines": { "node": null }
+}

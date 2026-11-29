@@ -1,0 +1,9 @@
+owners:
+  fast-export: data-team # owners are not flags
+flags:
+  beta-search:
+    default: false
+  dark-mode:
+    default: true
+  fast-export:
+    default: false

@@ -1,0 +1,5 @@
+{
+  "name": "@acme/ui",
+  "description": "An esm and commonjs build",
+  "type": "module"
+}

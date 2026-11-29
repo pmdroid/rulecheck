@@ -1,0 +1,7 @@
+{
+  "name": "@acme/api",
+  "engines": {
+    "npm": ">=10",
+    "node": "^24.1.0"
+  }
+}

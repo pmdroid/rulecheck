@@ -1,0 +1,7 @@
+# enabled: true is the default upstream, but not here
+targets:
+  - name: eu
+    enabled: false
+  - name: us
+    enabled: "false"
+    note: enabled true

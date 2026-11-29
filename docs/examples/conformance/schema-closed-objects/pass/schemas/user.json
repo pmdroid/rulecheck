@@ -1,0 +1,14 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "name": { "type": "string" },
+    "address": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "city": { "type": "string" }
+      }
+    }
+  }
+}

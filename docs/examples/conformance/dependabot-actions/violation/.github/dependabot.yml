@@ -1,0 +1,9 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+  # github-actions is updated by hand
+  - package-ecosystem: docker
+    directory: /github-actions

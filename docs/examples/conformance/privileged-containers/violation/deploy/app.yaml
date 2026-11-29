@@ -1,0 +1,27 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+spec:
+  template:
+    spec:
+      containers:
+        - name: api
+          image: acme/api
+          securityContext:
+            privileged: false
+        - name: sidecar
+          image: acme/sidecar
+          securityContext:
+            privileged: true
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: debug
+  annotations:
+    note: "privileged: true is banned"
+spec:
+  containers:
+    - name: shell
+      image: acme/shell
