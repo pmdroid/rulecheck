@@ -1,0 +1,12 @@
+# Throwaway design spike for PAS-2764. Not part of the rulecheck crate, not
+# built by CI, and not a production adapter. See ../README.md.
+[package]
+name = "hcl-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+hcl-edit = "=0.10.0"
+
+[workspace]
