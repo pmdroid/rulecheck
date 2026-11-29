@@ -88,11 +88,19 @@ export type StructureWhere =
  * One step of a structure path. `key` selects a mapping value by its key text, `index` a
  * zero-based sequence item, and `each` every value of a mapping or every item of a sequence,
  * optionally filtered with `where`. A step that does not fit the node selects nothing.
+ *
+ * `descendant` selects the value of every mapping entry whose key text is exactly the name, in
+ * the current node itself and at any depth below it, through mappings and sequences. So
+ * `{ descendant: "containers" }` finds a direct `containers` key as `{ key: "containers" }`
+ * does, and also one nested at any depth. A match nested inside another match is selected too,
+ * each match once and in source order. The name is one exact key, never a wildcard or a
+ * pattern. An alias or a `<<` merge key anywhere in the searched nodes cannot be judged.
  */
 export type StructurePathSegment =
   | { key: string }
   | { index: number }
-  | { each: "mapping" | "sequence"; where?: StructureWhere };
+  | { each: "mapping" | "sequence"; where?: StructureWhere }
+  | { descendant: string };
 
 /** One concrete step of a "has-path" assertion: a mapping key or a zero-based sequence index. */
 export type StructureRelativeSegment = { key: string } | { index: number };
@@ -136,7 +144,8 @@ export type JsonStructureWhere =
 export type JsonStructurePathSegment =
   | { key: string }
   | { index: number }
-  | { each: "mapping" | "sequence"; where?: JsonStructureWhere };
+  | { each: "mapping" | "sequence"; where?: JsonStructureWhere }
+  | { descendant: string };
 
 /**
  * The assertions of {@link StructureAssert} over JSON, where `equals`, `not-equals` and
@@ -189,8 +198,8 @@ export type Structure = YamlStructure | JsonStructure;
  *   capture group, such as `"^features/([^/]+)/definition\\.yml$"`. It must match every file in
  *   the scope. The file is not read, and findings point at line 1, column 1.
  * - `from: "yaml"` walks a structure path in every document of a .yml or .yaml file.
- *   `take: "key"` takes the mapping key that selected each node, so the path ends in a `key` or
- *   `each: "mapping"` segment; `take: "value"` takes each selected scalar's text. A file that
+ *   `take: "key"` takes the mapping key that selected each node, so the path ends in a `key`,
+ *   `each: "mapping"` or `descendant` segment; `take: "value"` takes each selected scalar's text. A file that
  *   does not parse, or a selected mapping or sequence where a scalar is taken, cannot be judged.
  * - `from: "json"` walks a structure path in a .json file read as strict JSON, like a
  *   {@link JsonStructure}. `take: "key"` takes mapping keys and `take: "value"` takes JSON

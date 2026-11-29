@@ -294,14 +294,12 @@
     {
       "id": "schemas/closed-objects",
       "intent": "Every object schema in a request schema, at any depth, sets additionalProperties.",
-      "status": "partial",
+      "status": "exact",
       "tool": "structured-json",
       "covers": ["conditional", "collection"],
       "formats": ["json"],
       "dir": "schema-closed-objects",
       "confounders": ["a string property, which needs no additionalProperties"],
-      "gap": "A structure path has a fixed depth. The rule checks objects one level below the root; an object nested under properties.<name>.properties passes unchecked.",
-      "proposal": "named-key-descendant",
       "cases": [
         { "name": "pass", "overlays": ["pass"], "intended": "clean" },
         {
@@ -311,7 +309,13 @@
           "commit": true,
           "stdout": ["schemas/user.json:6:5: [schemas/closed-objects] Set additionalProperties on the object schema."]
         },
-        { "name": "gap", "overlays": ["gap"], "intended": "violation", "actual": "clean" }
+        {
+          "name": "nested",
+          "overlays": ["nested"],
+          "intended": "violation",
+          "commit": true,
+          "stdout": ["schemas/user.json:10:9: [schemas/closed-objects] Set additionalProperties on the object schema."]
+        }
       ]
     },
     {
@@ -445,7 +449,7 @@
     {
       "id": "k8s/no-privileged-containers",
       "intent": "No container in a Kubernetes manifest runs privileged.",
-      "status": "partial",
+      "status": "exact",
       "tool": "structured-yaml",
       "covers": ["absence", "collection"],
       "formats": ["yaml"],
@@ -453,10 +457,9 @@
       "confounders": [
         "privileged: false",
         "\"privileged: true\" inside an annotation string",
-        "a second YAML document in the same file"
+        "a second YAML document in the same file",
+        "containers at a different depth in each workload kind"
       ],
-      "gap": "Containers sit at a different depth in each workload kind. One rule per kind covers Pod and Deployment; a CronJob passes unchecked.",
-      "proposal": "named-key-descendant",
       "cases": [
         { "name": "pass", "overlays": ["pass"], "intended": "clean" },
         {
@@ -465,10 +468,18 @@
           "intended": "violation",
           "commit": true,
           "stdout": [
-            "deploy/app.yaml:16:25: [k8s/deployment-not-privileged] Drop securityContext.privileged, or grant the one capability the container needs."
+            "deploy/app.yaml:16:25: [k8s/no-privileged-containers] Drop securityContext.privileged, or grant the one capability the container needs."
           ]
         },
-        { "name": "gap", "overlays": ["pass", "gap"], "intended": "violation", "actual": "clean" }
+        {
+          "name": "cronjob",
+          "overlays": ["pass", "cronjob"],
+          "intended": "violation",
+          "commit": true,
+          "stdout": [
+            "deploy/cleanup.yaml:15:29: [k8s/no-privileged-containers] Drop securityContext.privileged, or grant the one capability the container needs."
+          ]
+        }
       ]
     },
     {

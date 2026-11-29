@@ -285,7 +285,7 @@ Files in a scope that reads text, YAML or JSON need `content`; files in a `from:
 
 ### JSON extracts
 
-A `from: "json"` scope reads each of its files as [strict JSON](#structured-json-rules), with the same parser, limits and failure cases as a `format: "json"` structured rule, and walks `path` with the same segments. `take: "key"` takes the object member keys that selected each node, so the path ends in a `key` or `each: "mapping"` segment. `take: "value"` takes each selected JSON string.
+A `from: "json"` scope reads each of its files as [strict JSON](#structured-json-rules), with the same parser, limits and failure cases as a `format: "json"` structured rule, and walks `path` with the same segments. `take: "key"` takes the object member keys that selected each node, so the path ends in a `key`, `each: "mapping"` or `descendant` segment. `take: "value"` takes each selected JSON string.
 
 ```ts
 extract: { from: "json", path: [{ key: "services" }, { each: "mapping" }], take: "key" }
@@ -410,7 +410,7 @@ structure: {
 ```
 
 - `format` is `"yaml"` here. Any other file in scope can't be judged, so scope structured rules to `.yml` and `.yaml` files. [Structured JSON rules](#structured-json-rules) use `format: "json"` with the same paths and assertions.
-- `path` lists up to 16 segments, applied in order. `{ key: "jobs" }` selects the value of the mapping key whose text is `jobs`. `{ index: 0 }` selects a zero-based sequence item. `{ each: "mapping" }` selects every value of a mapping and `{ each: "sequence" }` every item of a sequence. A segment that doesn't fit the node, such as a missing key, an index past the end, or `key` on a scalar or a sequence, selects nothing there.
+- `path` lists up to 16 segments, applied in order. `{ key: "jobs" }` selects the value of the mapping key whose text is `jobs`. `{ index: 0 }` selects a zero-based sequence item. `{ each: "mapping" }` selects every value of a mapping and `{ each: "sequence" }` every item of a sequence. `{ descendant: "containers" }` selects the value of every `containers` key at any depth; see [Select a key at any depth](#select-a-key-at-any-depth). A segment that doesn't fit the node, such as a missing key, an index past the end, or `key` on a scalar or a sequence, selects nothing there.
 - An `each` segment can take a `where` filter that keeps only some entries: `{ each: "sequence", where: { key: "name", equals: "Deploy" } }` keeps the steps whose `name` is `Deploy`, and `where: { key: "uses", matches: "^actions/checkout@" }` keeps the steps whose `uses` matches a Rust regex. The filter reads a direct key of the entry. An entry that isn't a mapping, lacks the key, or has a mapping or a sequence under it is left out, and so are its findings. `where` belongs only to `each` segments, and it has exactly one of `equals` or `matches`.
 - `assert` is one of:
   - `{ kind: "present" }`: report a document where the path selects nothing, at the deepest node the path reached. A file with no documents, such as an empty file or one with only comments, is reported at 1:1.
@@ -439,12 +439,33 @@ A file in scope that Rulecheck can't judge makes `check` exit 2 and name the rul
 
 - the file isn't valid YAML, including tabs used for indentation and invalid UTF-8;
 - any mapping in the file has a duplicate key, because tools disagree on which value wins;
-- the path, a `where` filter or an assertion reaches an alias (`*name`) or looks up a key in a mapping with a `<<` merge key, because Rulecheck doesn't expand them. An alias elsewhere in the file is fine;
+- the path, a `where` filter or an assertion reaches an alias (`*name`) or looks up a key in a mapping with a `<<` merge key, because Rulecheck doesn't expand them. A `descendant` segment reaches every node it searches. An alias elsewhere in the file is fine;
 - the file nests deeper than 128 levels or has more than 200,000 nodes.
 
-Files are read up to 1 MiB and count toward `--text-budget`. Parsing is a single pass over the parser's events, without recursion, and each path segment visits each selected node once. Rulecheck pins saphyr-parser 0.4.1 exactly, because a parser update can change how a file reads.
+Files are read up to 1 MiB and count toward `--text-budget`. Parsing is a single pass over the parser's events, without recursion, and each path segment visits each selected node once. A `descendant` segment reads each node below the nodes it starts from once, however they overlap. Rulecheck pins saphyr-parser 0.4.1 exactly, because a parser update can change how a file reads.
 
-Rulecheck releases from before structured rules reject a policy that uses `kind: "structured"` (exit 2), releases from before `where`, `has-path`, `matches`, `exact-keys` and `contains` reject a policy that uses them, and releases from before `not-matches` reject that assertion. Update every evaluator that checks the repository, including the trusted base tools in CI, before you add one. TOML and HCL formats are not available yet.
+Rulecheck releases from before structured rules reject a policy that uses `kind: "structured"` (exit 2), releases from before `where`, `has-path`, `matches`, `exact-keys` and `contains` reject a policy that uses them, releases from before `not-matches` reject that assertion, and releases from before `descendant` reject that segment. Update every evaluator that checks the repository, including the trusted base tools in CI, before you add one. TOML and HCL formats are not available yet.
+
+### Select a key at any depth
+
+A fixed path has a fixed depth. When the same key sits at a different depth in each file, such as `containers` in each Kubernetes workload kind or `properties` in a nested JSON schema, a `descendant` segment selects it wherever it is:
+
+```ts
+structure: {
+  format: "yaml",
+  path: [{ descendant: "securityContext" }, { key: "privileged" }],
+  assert: { kind: "not-equals", value: "true" },
+}
+```
+
+This one rule reports `privileged: true` in a Pod (`spec.containers`), a Deployment (`spec.template.spec.containers`) and a CronJob (`spec.jobTemplate.spec.template.spec.containers`). The [capability matrix](../capabilities/) runs it and a JSON schema rule, `[{ descendant: "properties" }, { each: "mapping", where: { key: "type", equals: "object" } }]`, on their corpus.
+
+- **What is searched.** The node the segment starts from and every node below it, through mappings and sequences, including sequences inside sequences. A key directly in the starting node is selected just as `{ key }` selects it, so `[{ descendant: "privileged" }]` and `[{ key: "privileged" }]` agree on a file where the key is only at the top.
+- **What is selected.** The value of every mapping entry whose key text is exactly the name, at the key that selected it, as `key` selects. A value that equals the name, a longer key such as `privilegedMode`, and a string that contains the name are not keys and never match. The name is one exact key, 1 to 1024 bytes without control characters. There are no wildcards, patterns or JSONPath.
+- **Repeated matches.** A match inside another match is selected too: in a schema, the `properties` of `address` and the `properties` nested inside it are both selected. When the segment starts from several nodes and one contains another, as after an earlier `descendant` segment, every match is still selected once. Selected nodes come in source order, so findings stay distinct and ordered by location, and `--all-matches`, baselines and `expectAll` count each one.
+- **No match.** A `descendant` that finds nothing selects nothing, as a missing `key` does: `present` reports at the deepest node the path reached, and every other assertion passes.
+- **What can't be judged.** The segment reads every node it searches, so an alias or a mapping with a `<<` merge key anywhere below its starting nodes exits 2, even off any match, because either could hide one. Put a fixed `key` segment first to search only part of the file. In JSON, `<<` is an ordinary key. Files that nest deeper than 128 levels or have more than 200,000 nodes exit 2 before any segment runs, so a walk never passes on part of a file.
+- `descendant` takes no `where`; put an `each` with `where` after it. A `has-path` assertion takes only `key` and `index` segments. A consistency extract with `take: "key"` can end in a `descendant` segment.
 
 ## Structured JSON rules
 

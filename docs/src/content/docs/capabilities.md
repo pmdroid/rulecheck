@@ -50,12 +50,12 @@ To add an intent, add a directory and an entry to `matrix.json`, run the test wi
 | `ci/self-hosted-timeout` | partial | structured YAML, `where` + `has-key` | `runs-on: self-hosted` without `timeout-minutes` fails, but `runs-on: [self-hosted, linux]` passes unchecked. See [where contains](#where-contains). |
 | `packages/engines-node` | exact | structured JSON, two rules | A missing `engines.node` fails at `engines`; `null` fails at the value; the root manifest is out of scope; a trailing comma exits 2. |
 | `packages/tsconfig-strict` | partial | structured JSON, typed `equals` | `"strict": false` fails, but a `tsconfig.json` with a comment exits 2. See [JSONC parser](#jsonc-parser). |
-| `schemas/closed-objects` | partial | structured JSON, `where` + `has-key` | An object property without `additionalProperties` fails one level down; a deeper one passes unchecked. See [named-key descendant](#named-key-descendant). |
+| `schemas/closed-objects` | exact | structured JSON, `descendant` + `where` + `has-key` | An object property without `additionalProperties` fails at its key, one level down or nested under another property's `properties`; a string property passes. |
 | `docs/error-codes-documented` | partial | consistency, text extracts | A thrown code without a `## CODE` section fails at the throw, but a commented-out throw fails too. See [extract skips comments](#extract-skips-comments). |
 | `docs/flags-documented` | exact | consistency, YAML key and path extracts | A flag without `docs/flags/<flag>.md` fails at its key; the same name under another key doesn't count; an alias on the path exits 2. |
 | `ci/needs-known-jobs` | partial | consistency, YAML extracts | An unknown job in `needs` fails, but a job of another workflow satisfies it, and scalar `needs: job` is skipped. See [document-local subset](#document-local-subset). |
 | `compose/depends-on-defined` | exact | consistency, two rules | An undefined service in either `depends_on` form fails at its entry; one exact file scope makes the comparison document-local. |
-| `k8s/no-privileged-containers` | partial | structured YAML, one rule per kind | A privileged Deployment container fails, but a privileged CronJob container passes unchecked. See [named-key descendant](#named-key-descendant). |
+| `k8s/no-privileged-containers` | exact | structured YAML, `descendant` | One rule finds `securityContext.privileged: true` in a Deployment and in a CronJob, at different depths; `privileged: false` and the same text in an annotation pass. |
 | `infra/no-public-acl` | partial | text regex | `acl = "public-read"` fails, but so does the same line in a `/* */` comment, and `acl = var.bucket_acl` passes. See [static HCL](#static-hcl). |
 | `infra/module-version` | partial | text regex, `requires` | A file whose only module has no `version` fails, but one pinned module excuses an unpinned one in the same file. See [static HCL](#static-hcl). |
 | `source/no-new-todo` | exact | text regex, baseline | The recorded TODOs pass; a third in the same file, or one in a new file, fails with every finding of that file and the count. |
@@ -167,14 +167,6 @@ Expected behavior:
 - The same scan limits apply. Exact-commit runs give the same result.
 - No expressions, joins across documents, captures in expected values, sorting or aggregation.
 
-### Named-key descendant
-
-**Kind:** rule operation on the structured model (YAML and JSON). **Intents:** `k8s/no-privileged-containers`, `schemas/closed-objects`.
-
-A structure path has a fixed depth. When the same key can appear at any depth, such as `containers` in each Kubernetes workload kind, or `properties` in a nested JSON schema, each depth needs its own rule and an unknown shape passes. A segment such as `{ descendant: "containers" }` that selects every value under a key of that name at any depth below the current node would decide both intents with one rule each. Other uses: `privileged` anywhere in a Helm values file, `$ref` values anywhere in an OpenAPI document, and `uses` in nested composite action steps.
-
-Expected behavior: the segment names one exact key, with no wildcards or recursive patterns, and no JSONPath. It walks the parsed tree in source order and yields each match once, including a match nested inside another match. Findings stay distinct and ordered by location. Aliases and merge keys can't be judged, as today, and the walk counts against the existing parse and traversal bounds. A walk that reaches a bound exits 2 instead of passing on what it saw. Fixed paths keep their current meaning.
-
 ### Static HCL
 
 **Kind:** new parser for the structured model. **Intents:** `infra/no-public-acl`, `infra/module-version`.
@@ -232,10 +224,10 @@ A baseline stores counts per rule and path, so fixing one finding and adding ano
 Every proposal above stays behind its own evidence gate. The matrix only says which gap shows up in more than one independent example.
 
 - **Static HCL** ([PAS-2764](https://linear.app/kyku/issue/PAS-2764/design-a-bounded-static-hcl-adapter-for-the-shared-matcher)) has two intents, `infra/no-public-acl` and `infra/module-version`. Both come from one ecosystem, Terraform. No other infrastructure format in the corpus needs HCL.
-- **Named-key descendant** ([PAS-2763](https://linear.app/kyku/issue/PAS-2763/evaluate-and-add-bounded-named-key-traversal-for-structured-rules)) has two independent intents: Kubernetes manifests in YAML and nested JSON schemas.
+- **Named-key descendant** ([PAS-2763](https://linear.app/kyku/issue/PAS-2763/evaluate-and-add-bounded-named-key-traversal-for-structured-rules)) had two independent intents, Kubernetes manifests in YAML and nested JSON schemas, and is now the structure path segment `{ descendant: "<key>" }` described in the [authoring guide](../authoring/#select-a-key-at-any-depth). Both intents are exact.
 - **Document-local subset** ([PAS-2762](https://linear.app/kyku/issue/PAS-2762/support-bounded-set-comparisons-within-a-structured-document)) has one partial intent, GitHub Actions `needs`. Compose `depends_on` shows the same shape working only because its scope is one file.
 
-The infrastructure examples don't show more demand for HCL than for the other two, so the HCL design spike isn't moved ahead of them. Named-key descendant and document-local subset keep their existing gates. This matrix is synthetic, so it can show a pattern but can't stand in for pilot evidence.
+The infrastructure examples don't show more demand for HCL than for the other two, so the HCL design spike isn't moved ahead of them. Document-local subset keeps its existing gate. This matrix is synthetic, so it can show a pattern but can't stand in for pilot evidence.
 
 ## Cookbook inventory
 

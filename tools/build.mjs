@@ -252,13 +252,14 @@ function checkShape(rule, fail, setNames) {
       const label = `${name} ${index + 1}`;
       const steps = isObject(segment) ? Object.keys(segment).filter((key) => key !== "where") : [];
       if (steps.length !== 1) {
-        fail(path, index, `${label} must be an object with exactly one of key, index or each`,
-          'Write { key: "jobs" }, { index: 0 } or { each: "mapping" }.');
+        fail(path, index, `${label} must be an object with exactly one of key, index, each or descendant`,
+          'Write { key: "jobs" }, { index: 0 }, { each: "mapping" } or { descendant: "containers" }.');
       }
-      fields(segment, label, ["key", "index", "each", "where"], []);
+      fields(segment, label, ["key", "index", "each", "descendant", "where"], []);
       expect(segment, "key", label, (value) => typeof value === "string", "a string");
       expect(segment, "index", label, (value) => Number.isInteger(value) && value >= 0, "a zero-based integer");
       expect(segment, "each", label, (value) => ["mapping", "sequence"].includes(value), '"mapping" or "sequence"');
+      expect(segment, "descendant", label, (value) => typeof value === "string" && value.length > 0, "a non-empty key name");
       if (Object.hasOwn(segment, "where")) {
         if (!Object.hasOwn(segment, "each")) {
           fail(segment, "where", `${label} where belongs to an each segment`,

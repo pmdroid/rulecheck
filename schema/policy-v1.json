@@ -378,7 +378,7 @@
       }
     },
     "structurePathSegment": {
-      "description": "key selects a mapping value by its key text, index a zero-based sequence item, each every mapping value or sequence item. where keeps only the each entries that are mappings whose key holds a scalar equal to equals (for JSON, also of the same type) or a string matching the matches Rust regex.",
+      "description": "key selects a mapping value by its key text, index a zero-based sequence item, each every mapping value or sequence item. descendant selects the value of every mapping entry whose key text is exactly the name, in the current node and at any depth below it, each match once and in source order, including a match nested in another; an alias or << merge key anywhere in the searched nodes cannot be judged. where keeps only the each entries that are mappings whose key holds a scalar equal to equals (for JSON, also of the same type) or a string matching the matches Rust regex.",
       "type": "object",
       "additionalProperties": false,
       "minProperties": 1,
@@ -386,11 +386,12 @@
         "key": { "type": "string", "maxLength": 1024 },
         "index": { "type": "integer", "minimum": 0 },
         "each": { "enum": ["mapping", "sequence"] },
+        "descendant": { "type": "string", "minLength": 1, "maxLength": 1024 },
         "where": { "$ref": "#/$defs/structureWhere" }
       },
       "if": { "required": ["where"] },
       "then": { "required": ["each"] },
-      "oneOf": [{ "required": ["key"] }, { "required": ["index"] }, { "required": ["each"] }]
+      "oneOf": [{ "required": ["key"] }, { "required": ["index"] }, { "required": ["each"] }, { "required": ["descendant"] }]
     },
     "structureWhere": {
       "type": "object",
@@ -485,7 +486,7 @@
               }
             },
             {
-              "description": "A structure path walked in every YAML document of a .yml or .yaml file. take key takes the mapping key that selected each node, so the path ends in a key or each mapping segment; take value takes each selected scalar's text.",
+              "description": "A structure path walked in every YAML document of a .yml or .yaml file. take key takes the mapping key that selected each node, so the path ends in a key, each mapping or descendant segment; take value takes each selected scalar's text.",
               "type": "object",
               "required": ["from", "path", "take"],
               "additionalProperties": false,
@@ -503,7 +504,7 @@
               }
             },
             {
-              "description": "A structure path walked in one .json file read as strict RFC 8259 JSON (no comments or trailing commas). take key takes the mapping key that selected each node, so the path ends in a key or each mapping segment; take value takes each selected JSON string. Keys and strings are compared exactly as decoded, without trimming. where equals keeps JSON types. A selected boolean, null or number, and an empty or whitespace-padded string, cannot be judged: values are compared as text and Rulecheck does not coerce them.",
+              "description": "A structure path walked in one .json file read as strict RFC 8259 JSON (no comments or trailing commas). take key takes the mapping key that selected each node, so the path ends in a key, each mapping or descendant segment; take value takes each selected JSON string. Keys and strings are compared exactly as decoded, without trimming. where equals keeps JSON types. A selected boolean, null or number, and an empty or whitespace-padded string, cannot be judged: values are compared as text and Rulecheck does not coerce them.",
               "type": "object",
               "required": ["from", "path", "take"],
               "additionalProperties": false,
