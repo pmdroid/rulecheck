@@ -379,18 +379,235 @@ in the selected inventory. List only files that exist.\n"
 
 #[test]
 fn a_scope_over_its_value_limit_cannot_be_judged() {
-    let many: String = (0..10_001).map(|n| format!("- `v{n}`\n")).collect();
-    let repo = repo(&[("docs/flags.md", &many), ("config/flags.json", "{}")]);
+    // Exactly 10,000 distinct values on each side are judged, even with every
+    // value repeated; one more distinct value on either side is not.
+    let values = |count: usize| -> Vec<String> { (0..count).map(|n| format!("v{n}")).collect() };
+    let docs = |values: &[String]| -> String {
+        values
+            .iter()
+            .chain(values)
+            .map(|value| format!("- `{value}`\n"))
+            .collect()
+    };
+    let config = |values: &[String]| -> String {
+        let keys: Vec<_> = values
+            .iter()
+            .map(|value| format!("\"{value}\": 1"))
+            .collect();
+        format!("{{{}}}", keys.join(", "))
+    };
+    let limit = values(10_000);
+    let repo = repo(&[
+        ("docs/flags.md", &docs(&limit)),
+        ("config/flags.json", &config(&limit)),
+    ]);
+    let (stdout, stderr, _) = both_modes(repo.path(), &policy(flags()), 0);
+    assert_eq!((stdout.as_str(), stderr.as_str()), ("", ""));
+
+    let over = values(10_001);
+    write(repo.path(), "docs/flags.md", &docs(&over));
     let (_, stderr, _) = both_modes(repo.path(), &policy(flags()), 2);
     assert_eq!(
         stderr,
         "rulecheck: [docs/flags-match-config] scope \"documented\" extracted more than 10000 \
-values; narrow its paths or tighten the extract regex\n"
+distinct values; narrow its paths or tighten the extract regex\n"
     );
+    write(repo.path(), "docs/flags.md", &docs(&limit));
+    write(repo.path(), "config/flags.json", &config(&over));
+    let (_, stderr, _) = both_modes(repo.path(), &policy(flags()), 2);
+    assert_eq!(
+        stderr,
+        "rulecheck: [docs/flags-match-config] scope \"configured\" extracted more than 10000 \
+distinct values; narrow its paths or tighten the extract regex\n"
+    );
+
+    write(repo.path(), "config/flags.json", &config(&limit));
     let long = format!("- `{}`\n", "x".repeat(1025));
     write(repo.path(), "docs/flags.md", &long);
     let (_, stderr, _) = both_modes(repo.path(), &policy(flags()), 2);
     assert!(stderr.contains("longer than 1024 bytes"), "{stderr}");
+}
+
+/// Every category directory under items/ must be listed in
+/// config/categories.txt. The category comes from the file's path, so one
+/// category with many files gives many copies of one value.
+fn categories() -> Value {
+    json!({
+        "id": "items/categories-listed",
+        "kind": "consistency",
+        "paths": ["items/**", "config/categories.txt"],
+        "consistency": {
+            "form": "subset",
+            "left": {
+                "name": "categories",
+                "paths": ["items/**"],
+                "extract": { "from": "path", "pattern": "^items/([^/]+)/" }
+            },
+            "right": { "name": "listed", "paths": ["config/categories.txt"], "extract": "(?m)^(.*)$" }
+        },
+        "remediation": "List the category.",
+        "fixtures": [{
+            "files": [
+                { "path": "items/a/one.txt" },
+                { "path": "config/categories.txt", "content": "a\n" }
+            ],
+            "expectFindings": []
+        }]
+    })
+}
+
+#[test]
+fn one_value_repeated_across_many_files_counts_once() {
+    // 10,001 files in category a, and category b only in a nested directory.
+    let repo = repo(&[("config/categories.txt", "a\n")]);
+    for n in 0..10_001 {
+        write(repo.path(), &format!("items/a/{n:05}.txt"), "");
+    }
+    write(repo.path(), "items/b/deep/nested/only.txt", "");
+    write(repo.path(), "items/b/deep/nested/second.txt", "");
+    let (stdout, stderr, findings) = both_modes(repo.path(), &policy(categories()), 1);
+    assert_eq!(
+        stdout,
+        "items/b/deep/nested/only.txt:1:1: [items/categories-listed] \"b\" is in categories but \
+not in listed. List the category.\n"
+    );
+    assert_eq!(stderr, "");
+    assert_eq!(findings.as_array().unwrap().len(), 1);
+
+    write(repo.path(), "config/categories.txt", "a\nb\n");
+    let (stdout, stderr, _) = both_modes(repo.path(), &policy(categories()), 0);
+    assert_eq!((stdout.as_str(), stderr.as_str()), ("", ""));
+}
+
+/// Every `[tag]` used in notes/ must be declared in tags.txt, and the other
+/// way round.
+fn tags(form: &str) -> Value {
+    json!({
+        "id": "notes/tags-declared",
+        "kind": "consistency",
+        "paths": ["notes/**", "tags.txt"],
+        "consistency": {
+            "form": form,
+            "left": { "name": "used", "paths": ["notes/**"], "extract": "\\[([^\\]]*)\\]" },
+            "right": { "name": "declared", "paths": ["tags.txt"], "extract": "(?m)^(.*)$" }
+        },
+        "remediation": "Declare the tag.",
+        "fixtures": [{
+            "files": [
+                { "path": "notes/a.md", "content": "[x]\n" },
+                { "path": "tags.txt", "content": "x\n" }
+            ],
+            "expectFindings": []
+        }]
+    })
+}
+
+#[test]
+fn one_value_repeated_in_one_file_counts_once_and_is_reported_at_its_first_occurrence() {
+    // 30,000 copies of [common] in one file. [rare] first appears after a
+    // multibyte character on line 2, then again on many later lines and in a
+    // later file.
+    let mut notes = String::from("[common]\nü [rare] [common]\n");
+    for _ in 0..15_000 {
+        notes.push_str("[common] [rare] [common]\n");
+    }
+    let repo = repo(&[
+        ("notes/a.md", &notes),
+        ("notes/b.md", "[rare]\n"),
+        ("tags.txt", "common\nunused\n"),
+    ]);
+    let rare = "notes/a.md:2:4: [notes/tags-declared] \"rare\" is in used but not in declared. \
+Declare the tag.\n";
+    let (stdout, stderr, findings) = both_modes(repo.path(), &policy(tags("subset")), 1);
+    assert_eq!(stdout, rare);
+    assert_eq!(stderr, "");
+    assert_eq!(findings[0]["byteStart"], json!(13));
+    assert_eq!(findings[0]["byteEnd"], json!(17));
+
+    let (stdout, stderr, findings) = both_modes(repo.path(), &policy(tags("same-values")), 1);
+    assert_eq!(
+        stdout,
+        format!(
+            "{rare}tags.txt:2:1: [notes/tags-declared] \"unused\" is in declared but not in used. \
+Declare the tag.\n"
+        )
+    );
+    assert_eq!(stderr, "");
+    assert_eq!(findings[0]["byteStart"], json!(13));
+
+    write(repo.path(), "tags.txt", "common\nrare\n");
+    for form in ["subset", "same-values"] {
+        let (stdout, stderr, _) = both_modes(repo.path(), &policy(tags(form)), 0);
+        assert_eq!((stdout.as_str(), stderr.as_str()), ("", ""));
+    }
+}
+
+#[test]
+fn repeated_extraction_attempts_exhaust_the_work_budget() {
+    // Every [x] is one attempt, and a file holds at most 1 MiB, so the budget
+    // is spent by repeats within each file and across files. 1,000,000
+    // attempts in one scope are judged; one more exits 2 instead of passing on
+    // the values seen so far.
+    let repeats = |count: usize| "[x]".repeat(count);
+    let repo = repo(&[("tags.txt", "x\n")]);
+    for file in ["a", "b", "c", "d"] {
+        write(repo.path(), &format!("notes/{file}.md"), &repeats(250_000));
+    }
+    let (stdout, stderr, _) = both_modes(repo.path(), &policy(tags("same-values")), 0);
+    assert_eq!((stdout.as_str(), stderr.as_str()), ("", ""));
+
+    write(repo.path(), "notes/d.md", &repeats(250_001));
+    let (stdout, stderr, findings) = both_modes(repo.path(), &policy(tags("same-values")), 2);
+    assert_eq!(stdout, "");
+    assert_eq!(findings, json!([]));
+    assert_eq!(
+        stderr,
+        "rulecheck: [notes/tags-declared] scope \"used\" made more than 1000000 extraction \
+attempts, repeated values included, which is its work budget; narrow its paths or tighten the \
+extract regex\n"
+    );
+}
+
+#[test]
+fn each_missing_reference_is_reported_whichever_directory_holds_the_file() {
+    // Two nested directories both reference local.txt; only one holds it.
+    // The result names only the directory without it, whichever directory
+    // comes first in the inventory or in a fixture's file list.
+    let r = "List only files that exist.";
+    for (holder, other) in [("one", "two"), ("two", "one")] {
+        let repo = repo(&[
+            ("pkg/one/MANIFEST", "include: local.txt\n"),
+            ("pkg/two/MANIFEST", "include: local.txt\n"),
+            (&format!("pkg/{holder}/local.txt"), ""),
+        ]);
+        let (stdout, stderr, findings) = both_modes(repo.path(), &policy(manifest("file")), 1);
+        assert_eq!(
+            stdout,
+            format!(
+                "pkg/{other}/MANIFEST:1:10: [pkg/manifest-files-exist] \"local.txt\" resolves to \
+pkg/{other}/local.txt, which is not in the selected inventory. {r}\n"
+            )
+        );
+        assert_eq!(stderr, "");
+        assert_eq!(findings.as_array().unwrap().len(), 1);
+
+        let mut files = vec![
+            json!({ "path": "pkg/one/MANIFEST", "content": "include: local.txt\n" }),
+            json!({ "path": "pkg/two/MANIFEST", "content": "include: local.txt\n" }),
+            json!({ "path": format!("pkg/{holder}/local.txt") }),
+        ];
+        let expect = json!([{ "path": format!("pkg/{other}/MANIFEST"), "line": 1, "column": 10 }]);
+        let mut rule = manifest("file");
+        rule["fixtures"] = json!([{ "files": files.clone(), "expectFindings": expect }]);
+        files.reverse();
+        rule["fixtures"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({ "files": files, "expectFindings": expect }));
+        let (stdout, stderr) = run(cli(&["test"], &policy(rule), Path::new(ROOT)), 0);
+        assert_eq!(stdout, "2 fixtures passed\n");
+        assert_eq!(stderr, "");
+    }
 }
 
 #[test]

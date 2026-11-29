@@ -31,8 +31,12 @@ use regex::Regex;
 use serde::{Deserialize, Deserializer};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Extracted values one scope may produce across all its files.
+/// Distinct values a `same-values` or `subset` scope may extract across all
+/// its files, and references a `path-exists` scope may extract.
 pub const MAX_VALUES: usize = 10_000;
+/// Extraction attempts a `same-values` or `subset` scope may make across all
+/// its files, each repeat of a value included: its work budget.
+pub const MAX_EXTRACTIONS: usize = 1_000_000;
 /// The longest extracted value, in bytes, after trimming.
 pub const MAX_VALUE: usize = 1024;
 const MAX_SCOPE_GLOBS: usize = 64;
@@ -245,10 +249,17 @@ impl Scope {
         !matches!(self.extract, Extract::Path(_))
     }
 
-    /// Every raw value of one file with its byte range: the capture group's
-    /// for a text regex, the node's for YAML or JSON, and an empty range at the start
-    /// of the file for a path.
-    fn values(&self, path: &str, content: Option<&str>) -> Result<Vec<(String, Span)>> {
+    /// Visits every extraction attempt of one file, in document order, as
+    /// it happens: the raw value and its byte range, or `None` for a regex
+    /// match whose capture group took no part. A text regex gives the capture
+    /// group's range, YAML or JSON the node's, and a path an empty range at
+    /// the start of the file. Stopping the visit stops the extraction.
+    fn values(
+        &self,
+        path: &str,
+        content: Option<&str>,
+        mut visit: impl FnMut(Option<(&str, Span)>) -> Result<()>,
+    ) -> Result<()> {
         let content = || {
             content.ok_or_else(|| {
                 format!(
@@ -257,20 +268,18 @@ impl Scope {
                 )
             })
         };
-        Ok(match &self.extract {
-            Extract::Text(regex) => regex
-                .captures_iter(content()?)
-                .filter_map(|captures| captures.get(1))
-                .map(|group| {
-                    (
-                        group.as_str().to_owned(),
-                        Span {
+        match &self.extract {
+            Extract::Text(regex) => {
+                for captures in regex.captures_iter(content()?) {
+                    visit(captures.get(1).map(|group| {
+                        let span = Span {
                             start: group.start(),
                             end: group.end(),
-                        },
-                    )
-                })
-                .collect(),
+                        };
+                        (group.as_str(), span)
+                    }))?;
+                }
+            }
             Extract::Path(regex) => {
                 let Some(group) = regex.captures(path).and_then(|captures| captures.get(1)) else {
                     return Err(format!(
@@ -279,12 +288,20 @@ impl Scope {
                         self.name
                     ));
                 };
-                vec![(group.as_str().to_owned(), Span { start: 0, end: 0 })]
+                visit(Some((group.as_str(), Span { start: 0, end: 0 })))?;
             }
-            Extract::Structured(extractor) => extractor
-                .extract(path, content()?)
-                .map_err(|err| format!("{path}: scope {:?}: {err}", self.name))?,
-        })
+            // A YAML or JSON file is bounded by its node limit, so its
+            // selected nodes are few enough to list before visiting them.
+            Extract::Structured(extractor) => {
+                let values = extractor
+                    .extract(path, content()?)
+                    .map_err(|err| format!("{path}: scope {:?}: {err}", self.name))?;
+                for (text, span) in &values {
+                    visit(Some((text, *span)))?;
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -304,12 +321,24 @@ impl Consistency {
     }
 }
 
-/// One extracted value and where it is.
-struct Occurrence {
-    value: String,
+/// Where an extracted value is.
+struct Site {
     path: String,
     location: Location,
     span: Span,
+}
+
+/// What one scope has extracted so far.
+#[derive(Default)]
+struct Found {
+    /// Files of the inventory in the scope.
+    files: usize,
+    /// Extraction attempts charged to a set scope's work budget.
+    attempts: usize,
+    /// A set scope's distinct values, each at its first occurrence.
+    distinct: BTreeMap<String, Site>,
+    /// A `path-exists` scope's references, every occurrence in order.
+    each: Vec<(String, Site)>,
 }
 
 /// A consistency finding: where to fix it, and a message saying what is
@@ -321,23 +350,62 @@ pub struct Hit {
     pub message: String,
 }
 
+/// The line and column of ascending byte offsets in one file, found in one
+/// pass instead of rescanning the file for each value. An offset before the
+/// last one starts again from the top.
+struct Locator<'c> {
+    content: &'c str,
+    offset: usize,
+    location: Location,
+}
+
+impl<'c> Locator<'c> {
+    fn new(content: &'c str) -> Self {
+        Self {
+            content,
+            offset: 0,
+            location: Location { line: 1, column: 1 },
+        }
+    }
+
+    fn locate(&mut self, start: usize) -> Location {
+        if start < self.offset {
+            *self = Self::new(self.content);
+        }
+        let between = &self.content[self.offset..start];
+        match between.rfind('\n') {
+            Some(newline) => {
+                self.location.line += between.bytes().filter(|byte| *byte == b'\n').count();
+                self.location.column = between[newline + 1..].chars().count() + 1;
+            }
+            None => self.location.column += between.chars().count(),
+        }
+        self.offset = start;
+        self.location
+    }
+}
+
 /// Collects one rule's inventory and extracted values file by file, in
 /// ascending path order, then relates them.
+///
+/// A `same-values` or `subset` scope keeps each distinct value once, at its
+/// first occurrence, so a value repeated in many files or many times in one
+/// file costs one entry. It may hold `MAX_VALUES` distinct values, and every
+/// extraction attempt, repeats included, is charged to a separate work budget
+/// of `MAX_EXTRACTIONS` as it is made. A `path-exists` scope keeps every
+/// reference, since each one is judged where it is, up to `MAX_VALUES`.
 pub struct Accumulator<'r> {
     rule: &'r Consistency,
     inventory: BTreeSet<String>,
-    occurrences: Vec<Vec<Occurrence>>,
-    files: Vec<usize>,
+    found: Vec<Found>,
 }
 
 impl<'r> Accumulator<'r> {
     pub fn new(rule: &'r Consistency) -> Self {
-        let scopes = rule.scopes().len();
         Self {
             rule,
             inventory: BTreeSet::new(),
-            occurrences: (0..scopes).map(|_| Vec::new()).collect(),
-            files: vec![0; scopes],
+            found: rule.scopes().iter().map(|_| Found::default()).collect(),
         }
     }
 
@@ -345,16 +413,54 @@ impl<'r> Accumulator<'r> {
     /// file is in a scope that extracts values.
     pub fn add(&mut self, path: &str, content: Option<&str>) -> Result<()> {
         self.inventory.insert(path.to_owned());
-        for (index, scope) in self.rule.scopes().into_iter().enumerate() {
+        let sets = !matches!(self.rule, Consistency::PathExists { .. });
+        for (scope, found) in self.rule.scopes().into_iter().zip(&mut self.found) {
             if !scope.contains(path) {
                 continue;
             }
-            self.files[index] += 1;
-            let found = &mut self.occurrences[index];
-            for (text, range) in scope.values(path, content)? {
+            found.files += 1;
+            let mut locator = Locator::new(content.unwrap_or(""));
+            scope.values(path, content, |extracted| {
+                if sets {
+                    found.attempts += 1;
+                    if found.attempts > MAX_EXTRACTIONS {
+                        return Err(format!(
+                            "scope {:?} made more than {MAX_EXTRACTIONS} extraction attempts, \
+                             repeated values included, which is its work budget; narrow its \
+                             paths or tighten the extract regex",
+                            scope.name
+                        ));
+                    }
+                }
+                let Some((text, range)) = extracted else {
+                    return Ok(());
+                };
                 let value = text.trim();
                 if value.is_empty() {
-                    continue;
+                    return Ok(());
+                }
+                if value.len() > MAX_VALUE {
+                    return Err(format!(
+                        "{path}: scope {:?} extracted a value longer than {MAX_VALUE} bytes; \
+                         tighten the extract regex",
+                        scope.name
+                    ));
+                }
+                if sets && found.distinct.contains_key(value) {
+                    return Ok(());
+                }
+                let held = if sets {
+                    found.distinct.len()
+                } else {
+                    found.each.len()
+                };
+                if held >= MAX_VALUES {
+                    let what = if sets { "distinct values" } else { "values" };
+                    return Err(format!(
+                        "scope {:?} extracted more than {MAX_VALUES} {what}; narrow its paths \
+                         or tighten the extract regex",
+                        scope.name
+                    ));
                 }
                 // A text capture points at the trimmed value itself; a YAML
                 // or JSON node or a path keeps its own range. A JSON value is
@@ -366,27 +472,18 @@ impl<'r> Accumulator<'r> {
                     }
                     _ => (range.start, range.end),
                 };
-                if value.len() > MAX_VALUE {
-                    return Err(format!(
-                        "{path}: scope {:?} extracted a value longer than {MAX_VALUE} bytes; \
-                         tighten the extract regex",
-                        scope.name
-                    ));
-                }
-                if found.len() >= MAX_VALUES {
-                    return Err(format!(
-                        "scope {:?} extracted more than {MAX_VALUES} values; narrow its paths \
-                         or tighten the extract regex",
-                        scope.name
-                    ));
-                }
-                found.push(Occurrence {
-                    value: value.to_owned(),
+                let site = Site {
                     path: path.to_owned(),
-                    location: policy::locate(content.unwrap_or(""), start),
+                    location: locator.locate(start),
                     span: Span { start, end },
-                });
-            }
+                };
+                if sets {
+                    found.distinct.insert(value.to_owned(), site);
+                } else {
+                    found.each.push((value.to_owned(), site));
+                }
+                Ok(())
+            })?;
         }
         Ok(())
     }
@@ -396,37 +493,35 @@ impl<'r> Accumulator<'r> {
         self.rule
             .scopes()
             .into_iter()
-            .zip(&self.files)
-            .filter(|(_, files)| **files == 0)
+            .zip(&self.found)
+            .filter(|(_, found)| found.files == 0)
             .map(|(scope, _)| scope.name.as_str())
             .collect()
     }
 
     /// The findings, in no particular order; callers sort them.
     pub fn finish(self) -> Vec<Hit> {
-        let mut occurrences = self.occurrences.into_iter();
+        let mut found = self.found.into_iter();
+        let mut next = || found.next().unwrap_or_default();
         match self.rule {
             Consistency::SameValues { left, right } => {
-                let left_found = occurrences.next().unwrap_or_default();
-                let right_found = occurrences.next().unwrap_or_default();
+                let (left_found, right_found) = (next(), next());
                 let mut hits = missing(&left_found, &right_found, left, right);
                 hits.extend(missing(&right_found, &left_found, right, left));
                 hits
             }
             Consistency::Subset { left, right } => {
-                let left_found = occurrences.next().unwrap_or_default();
-                let right_found = occurrences.next().unwrap_or_default();
+                let (left_found, right_found) = (next(), next());
                 missing(&left_found, &right_found, left, right)
             }
-            Consistency::PathExists { base, .. } => occurrences
-                .next()
-                .unwrap_or_default()
+            Consistency::PathExists { base, .. } => next()
+                .each
                 .into_iter()
-                .filter_map(|occurrence| {
-                    let value = crate::message::shown(&occurrence.value);
-                    let message = match resolve(*base, &occurrence.path, &occurrence.value) {
+                .filter_map(|(reference, site)| {
+                    let value = crate::message::shown(&reference);
+                    let message = match resolve(*base, &site.path, &reference) {
                         Ok(target) if self.inventory.contains(&target) => return None,
-                        Ok(target) if target == occurrence.value => format!(
+                        Ok(target) if target == reference => format!(
                             "{} is not in the selected inventory.",
                             crate::message::shown(&target)
                         ),
@@ -439,9 +534,9 @@ impl<'r> Accumulator<'r> {
                         ),
                     };
                     Some(Hit {
-                        path: occurrence.path,
-                        location: occurrence.location,
-                        span: occurrence.span,
+                        path: site.path,
+                        location: site.location,
+                        span: site.span,
                         message: crate::message::capped(message),
                     })
                 })
@@ -450,29 +545,19 @@ impl<'r> Accumulator<'r> {
     }
 }
 
-/// Values of `from` missing from `other`, each reported once at its first
-/// occurrence. Duplicates within a scope count as one value.
-fn missing(
-    from: &[Occurrence],
-    other: &[Occurrence],
-    name: &Scope,
-    other_name: &Scope,
-) -> Vec<Hit> {
-    let present: BTreeSet<&str> = other.iter().map(|o| o.value.as_str()).collect();
-    let mut first: BTreeMap<&str, &Occurrence> = BTreeMap::new();
-    for occurrence in from {
-        first.entry(occurrence.value.as_str()).or_insert(occurrence);
-    }
-    first
-        .into_values()
-        .filter(|occurrence| !present.contains(occurrence.value.as_str()))
-        .map(|occurrence| Hit {
-            path: occurrence.path.clone(),
-            location: occurrence.location,
-            span: occurrence.span,
+/// Distinct values of `from` missing from `other`, each reported once at its
+/// first occurrence.
+fn missing(from: &Found, other: &Found, name: &Scope, other_name: &Scope) -> Vec<Hit> {
+    from.distinct
+        .iter()
+        .filter(|(value, _)| !other.distinct.contains_key(value.as_str()))
+        .map(|(value, site)| Hit {
+            path: site.path.clone(),
+            location: site.location,
+            span: site.span,
             message: crate::message::capped(format!(
                 "\"{}\" is in {} but not in {}.",
-                crate::message::shown(&occurrence.value),
+                crate::message::shown(value),
                 name.name,
                 other_name.name
             )),

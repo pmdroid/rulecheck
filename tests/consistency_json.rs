@@ -562,7 +562,7 @@ fn malformed_or_unextractable_json_cannot_be_judged_in_either_mode() {
 
 #[test]
 fn json_scopes_are_bounded() {
-    // More than 10000 keys.
+    // More than 10000 distinct keys.
     let keys: Vec<String> = (0..10_001).map(|n| format!("\"s{n}\": {{}}")).collect();
     let many = format!("{{\"services\": {{{}}}}}", keys.join(","));
     let repo = repo(&[
@@ -572,8 +572,8 @@ fn json_scopes_are_bounded() {
     let stderr = both_modes(repo.path(), &policy(&services()), 2).1;
     assert_eq!(
         stderr,
-        "rulecheck: [services/registered] scope \"registry\" extracted more than 10000 values; \
-narrow its paths or tighten the extract regex\n"
+        "rulecheck: [services/registered] scope \"registry\" extracted more than 10000 distinct \
+values; narrow its paths or tighten the extract regex\n"
     );
     // A key longer than 1024 bytes.
     let long = format!("{{\"services\": {{\"{}\": {{}}}}}}", "x".repeat(1025));

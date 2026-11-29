@@ -358,7 +358,10 @@ All three forms are bounded and judge the same inventory in a working tree and i
 
 - A scope that matches no file can't be judged, so the check exits 2. A scope whose files hold no values is judged and has an empty set.
 - A symlink or submodule in the rule's scope exits 2 in both modes. Exclude it, or narrow `paths`.
-- Each scope extracts at most 10,000 values of at most 1,024 bytes. More exits 2. In a finding's message each value is escaped and cut to 64 characters, like a [message template](../authoring/#per-finding-messages) capture.
+- Each value is at most 1,024 bytes after trimming. In a finding's message each value is escaped and cut to 64 characters, like a [message template](../authoring/#per-finding-messages) capture.
+- A `same-values` or `subset` scope holds at most 10,000 distinct values. A value repeated in many files, or many times in one file, counts once and is reported at its first occurrence, so 20,000 files in one category are one value. The 10,001st distinct value exits 2.
+- A `same-values` or `subset` scope also has a work budget of 1,000,000 extraction attempts across its files, each repeat included: every regex match, every file of a path extract and every selected YAML or JSON node. The attempt after the budget exits 2 and names the scope, instead of judging the values seen so far.
+- A `path-exists` scope judges each reference where it is, so it holds at most 10,000 references, repeats included. More exits 2.
 - After a [text budget](../cli/) stop the rule reports nothing and is listed as not evaluated, since a later file could change its result.
 - `skipIfContent` and `anchors` don't apply. Consistency rules don't join more than two scopes, don't compare snippets, and run no repository code.
 
