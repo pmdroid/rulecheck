@@ -10,6 +10,14 @@
 //! - `key` selects a mapping value by its scalar key text, `index` a sequence
 //!   item, `each` every mapping value or every sequence item. A step that does
 //!   not fit the node (missing key, scalar, out-of-range index) selects nothing.
+//! - `descendant` selects the value of every mapping entry whose scalar key
+//!   text is the name, in the current node itself and at any depth below it,
+//!   through mappings and sequences. A match nested inside another match is
+//!   selected too, every match is selected once even when several current
+//!   nodes contain it, and matches come in source order. The name is one exact
+//!   key: no wildcards, patterns or JSONPath. The walk reads every node of the
+//!   searched subtrees, so an alias or a `<<` merge key anywhere in them
+//!   cannot be judged, since either could hide a match.
 //! - `each` with `where` keeps only the entries that are mappings whose `key`
 //!   holds a scalar equal to `equals` or matching the `matches` regex. An
 //!   entry without that key, or with a non-scalar value there, is dropped.
@@ -82,10 +90,11 @@ enum Segment {
     Key(String),
     Index(usize),
     Each(Each, Option<Where>),
+    Descendant(String),
 }
 
-/// A segment as written: exactly one of `key`, `index` or `each`, and a
-/// `where` filter only beside `each`.
+/// A segment as written: exactly one of `key`, `index`, `each` or
+/// `descendant`, and a `where` filter only beside `each`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RawSegment {
@@ -95,6 +104,8 @@ struct RawSegment {
     index: Option<usize>,
     #[serde(default, deserialize_with = "crate::policy::present")]
     each: Option<Each>,
+    #[serde(default, deserialize_with = "crate::policy::present")]
+    descendant: Option<String>,
     #[serde(default, rename = "where", deserialize_with = "crate::policy::present")]
     filter: Option<Where>,
 }
@@ -102,14 +113,15 @@ struct RawSegment {
 impl TryFrom<RawSegment> for Segment {
     type Error = &'static str;
     fn try_from(raw: RawSegment) -> std::result::Result<Self, Self::Error> {
-        match (raw.key, raw.index, raw.each, raw.filter) {
-            (Some(key), None, None, None) => Ok(Self::Key(key)),
-            (None, Some(index), None, None) => Ok(Self::Index(index)),
-            (None, None, Some(each), filter) => Ok(Self::Each(each, filter)),
-            (_, _, None, Some(_)) => {
+        match (raw.key, raw.index, raw.each, raw.descendant, raw.filter) {
+            (Some(key), None, None, None, None) => Ok(Self::Key(key)),
+            (None, Some(index), None, None, None) => Ok(Self::Index(index)),
+            (None, None, Some(each), None, filter) => Ok(Self::Each(each, filter)),
+            (None, None, None, Some(key), None) => Ok(Self::Descendant(key)),
+            (_, _, None, _, Some(_)) => {
                 Err("a structure path where filter belongs to an each segment")
             }
-            _ => Err("a structure path segment has exactly one of key, index or each"),
+            _ => Err("a structure path segment has exactly one of key, index, each or descendant"),
         }
     }
 }
@@ -188,6 +200,7 @@ enum Step {
     Key(String),
     Index(usize),
     Each(Each, Option<(String, Text)>),
+    Descendant(String),
 }
 
 enum Check {
@@ -256,6 +269,10 @@ fn steps(path: Vec<Segment>, format: Format, what: &str) -> Result<Vec<Step>> {
             )),
             Segment::Key(key) => Ok(Step::Key(key)),
             Segment::Index(index) => Ok(Step::Index(index)),
+            Segment::Descendant(key) if key.is_empty() || !text_ok(&key) => Err(format!(
+                "{what} descendant key must be 1 to {MAX_VALUE} bytes without control characters"
+            )),
+            Segment::Descendant(key) => Ok(Step::Descendant(key)),
             Segment::Each(each, None) => Ok(Step::Each(each, None)),
             Segment::Each(each, Some(filter)) => {
                 if filter.key.is_empty() || !text_ok(&filter.key) {
@@ -313,10 +330,11 @@ impl Structure {
                 }
                 if path
                     .iter()
-                    .any(|segment| matches!(segment, Segment::Each(..)))
+                    .any(|segment| matches!(segment, Segment::Each(..) | Segment::Descendant(_)))
                 {
                     return Err(
-                        "has-path segments are key or index steps; move each into the structure path"
+                        "has-path segments are key or index steps; move each or descendant into \
+                         the structure path"
                             .into(),
                     );
                 }
@@ -404,11 +422,12 @@ impl ExtractSource {
         if let Take::Key = self.take
             && !matches!(
                 self.path.last(),
-                Some(Segment::Key(_) | Segment::Each(Each::Mapping, _))
+                Some(Segment::Key(_) | Segment::Each(Each::Mapping, _) | Segment::Descendant(_))
             )
         {
             return Err(
-                "take: \"key\" needs a path that ends in a key or an each: \"mapping\" segment"
+                "take: \"key\" needs a path that ends in a key, an each: \"mapping\" or a \
+                 descendant segment"
                     .into(),
             );
         }
@@ -686,6 +705,9 @@ fn select(document: &Document, path: &[Step]) -> Result<(Vec<Selected>, usize)> 
     let mut deepest = document.root;
     for step in path {
         let mut next = Vec::new();
+        if let Step::Descendant(key) = step {
+            next = descend(nodes, &current, key)?;
+        }
         for selected in &current {
             let node = &nodes[selected.node];
             match (step, &node.value) {
@@ -722,6 +744,8 @@ fn select(document: &Document, path: &[Step]) -> Result<(Vec<Selected>, usize)> 
                         }
                     }
                 }
+                // Selected above, for all current nodes at once.
+                (Step::Descendant(_), _) => {}
                 _ => {}
             }
         }
@@ -732,6 +756,48 @@ fn select(document: &Document, path: &[Step]) -> Result<(Vec<Selected>, usize)> 
         current = next;
     }
     Ok((current, deepest))
+}
+
+/// Every mapping value under a key named `key`, at any depth of the subtrees
+/// of `starts` and in those nodes themselves, selected at its key. The walk
+/// is iterative and reads each node once, however the subtrees overlap, so
+/// a step costs at most the file's node count, which the parser bounds.
+/// Each match is selected once, in source order: node indices follow the
+/// source because the parsers add nodes as they read them.
+fn descend(nodes: &[Node], starts: &[Selected], key: &str) -> Result<Vec<Selected>> {
+    let mut seen = vec![false; nodes.len()];
+    let mut found = Vec::new();
+    let mut stack = Vec::new();
+    for start in starts {
+        stack.push(start.node);
+        while let Some(index) = stack.pop() {
+            // A node already read was read with its whole subtree.
+            if std::mem::replace(&mut seen[index], true) {
+                continue;
+            }
+            let node = &nodes[index];
+            match &node.value {
+                // An alias or a merge key could hide a match, so the walk
+                // cannot pass over one.
+                Value::Alias => return Err(alias(node)),
+                Value::Mapping(pairs) => {
+                    no_merge(nodes, pairs, node)?;
+                    for &(k, v) in pairs {
+                        if is_text(nodes, k, key) {
+                            found.push(Selected { node: v, at: k });
+                        }
+                    }
+                    for &(k, v) in pairs.iter().rev() {
+                        stack.extend([v, k]);
+                    }
+                }
+                Value::Sequence(items) => stack.extend(items.iter().rev()),
+                Value::Scalar(..) => {}
+            }
+        }
+    }
+    found.sort_by_key(|selected| selected.at);
+    Ok(found)
 }
 
 /// The value under `key` in a mapping, selected at its key.

@@ -458,11 +458,11 @@ fn malformed_structures_are_rejected_by_schema_and_loader() {
         (with("/structure/format", json!("toml")), "unknown variant"),
         (
             with("/structure/path/0", json!({ "key": "a", "index": 0 })),
-            "exactly one of key, index or each",
+            "exactly one of key, index, each or descendant",
         ),
         (
             with("/structure/path/0", json!({})),
-            "exactly one of key, index or each",
+            "exactly one of key, index, each or descendant",
         ),
         (
             with("/structure/path/0", json!({ "each": "list" })),
@@ -703,7 +703,7 @@ fn builder_reports_structure_mistakes_at_their_source() {
         (
             r#"{ each: "mapping" }"#,
             r#"{ key: "a", index: 1 }"#,
-            "12:29: structure path 2 must be an object with exactly one of key, index or each.",
+            "12:29: structure path 2 must be an object with exactly one of key, index, each or descendant.",
         ),
         (
             r#"kind: "has-key", key: "timeout-minutes""#,

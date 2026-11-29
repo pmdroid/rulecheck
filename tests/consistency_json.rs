@@ -254,7 +254,7 @@ fn invalid_json_extracts_are_refused_by_schema_and_loader() {
     let cases: Vec<(Value, &str, bool)> = vec![
         (
             json!({ "from": "json", "path": [{ "key": "services" }, { "index": 0 }], "take": "key" }),
-            "needs a path that ends in a key or an each: \"mapping\" segment",
+            "needs a path that ends in a key, an each: \"mapping\" or a descendant segment",
             false,
         ),
         (

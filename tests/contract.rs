@@ -586,6 +586,7 @@ fn schema_sdk_and_evaluator_accept_the_same_rule_fields() {
         "{ kind: \"not-equals\"; value: JsonScalar }",
         "{ kind: \"contains\"; value: JsonScalar }",
         "{ each: \"mapping\" | \"sequence\"; where?: StructureWhere }",
+        "| { descendant: string };",
         "{ key: string; equals: string; matches?: never }",
         "{ key: string; matches: string; equals?: never }",
         "{ kind: \"has-path\"; path: readonly StructureRelativeSegment[] }",
