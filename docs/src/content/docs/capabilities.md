@@ -231,7 +231,7 @@ The infrastructure examples don't show more demand for HCL than for the other tw
 
 ## Cookbook inventory
 
-This continues the [PAS-2765](https://linear.app/kyku/issue/PAS-2765/rethink-and-prune-one-off-rules-and-cookbook-examples) review without reopening it. Each documented example in `docs/examples/rules` is listed with the intent it proves and the tests that run it. Every example also runs its fixtures in `tests/result.rs` (`shipped_rules_and_recipes_match_the_policy_schema`) and scans a real checkout in `tests/cookbook.test.mjs`. **Consolidate** names a merge that keeps every negative, boundary and exact-location case of both examples. No example is removed or merged on this page.
+This continues the [PAS-2765](https://linear.app/kyku/issue/PAS-2765/rethink-and-prune-one-off-rules-and-cookbook-examples) review without reopening it. Each documented example in `docs/examples/rules` is listed with the intent it proves and the tests that run it. Every example also runs its fixtures in `tests/result.rs` (`shipped_rules_and_recipes_match_the_policy_schema`) and scans a real checkout in `tests/cookbook.test.mjs`. [PAS-2776](https://linear.app/kyku/issue/PAS-2776/consolidate-overlapping-cookbook-examples-from-the-pas-2758-inventory) made the merges this review proposed; each kept every negative, boundary and exact-location case of both examples.
 
 | Example | Intent it proves | Also run by | Recommendation |
 | --- | --- | --- | --- |
@@ -239,11 +239,9 @@ This continues the [PAS-2765](https://linear.app/kyku/issue/PAS-2765/rethink-and
 | `regex` | ban a line shape that varies in spacing | | keep: the regex counterpart of `literal` |
 | `message` | name the matched text in each finding | `tests/message.rs` | keep: the only message template |
 | `regex-backreference`, `regex-lookahead`, `regex-lookbehind` | port a JavaScript regex feature | `tests/regex_dialect.rs` (docs blocks) | keep: one rewrite each. The look-behind finding is at `2:10`, one column before `parseInt` at column 11, because the rewrite consumes the character before the name; the runner asserts it and the docs say so. |
-| `path` | ban one path glob | | consolidate into `path-globs`, which also bans a single glob and adds exact paths and glob syntax |
-| `path-globs` | ban exact paths and glob forms | `tests/result.rs` (recipe scan) | keep |
+| `path-globs` | ban a single-segment glob, exact paths and glob forms | `tests/result.rs` (recipe scan) | keep; merged `path`, whose `config/*.override.toml` cases it now holds |
 | `path-anchors` | exit 2 when the guarded area moves | | keep |
-| `scope` | an out-of-scope negative control | | consolidate into `multi-scope`, which has the same negative control, or keep as the simplest first scope example |
-| `multi-scope` | several scopes, exact Unicode columns | `tests/result.rs` (recipe scan) | keep |
+| `multi-scope` | several scopes, out-of-scope negative controls, exact Unicode columns | `tests/result.rs` (recipe scan) | keep; merged `scope`, whose `generated/` control and clean rescan it now runs |
 | `exclude` | drop files from a broad scope | | keep |
 | `exclusion-sets` | shared sets and a generated-file header | | keep |
 | `rule-sources` | the v1 rule-source scan contract | | keep |
@@ -252,11 +250,10 @@ This continues the [PAS-2765](https://linear.app/kyku/issue/PAS-2765/rethink-and
 | `ignore-inside`, `ignore-inside-bash` | skip comments and strings; Bash refusals | | keep: different grammars and failure modes |
 | `syntax` | TypeScript and TSX comments in bodies | `tests/syntax.rs` | keep |
 | `syntax-rust`, `syntax-go`, `syntax-python` | the same intent per language | `tests/syntax.rs` | keep: each pins a grammar quirk |
-| `syntax-reuse` | reuse a selector for another node | `tests/syntax.rs` | consolidate with `syntax-counted`, which selects the same `non_null_expression` and adds `matches: "all"`, keeping the reuse point and both precise locations |
-| `syntax-counted` | count syntax findings | | see `syntax-reuse` |
+| `syntax-counted` | reuse a selector for another node and count its findings | `tests/syntax.rs` | keep; merged `syntax-reuse`, so one rule shows the shared `inside` value and `matches: "all"` |
 | `structured-yaml`, `structured-yaml-value`, `structured-yaml-steps` | `has-key` per entry, `not-equals`, `where` + `has-path` | `tests/structured.rs` | keep: three operations |
 | `structured-yaml-placeholder` | `not-matches` on a value | `tests/structured_not_matches.rs` | keep |
-| `structured-json`, `structured-json-present` | a typed JSON value that must be present | `tests/structured_json.rs` | keep both files, consolidate their two cookbook sections into one, since the intent takes both rules |
+| `structured-json`, `structured-json-present` | a typed JSON value that must be present | `tests/structured_json.rs` | keep both files; one cookbook section shows both, since the intent takes both rules |
 | `consistency-same-values`, `consistency-subset`, `consistency-path-exists` | the three consistency forms | | keep |
 | `tags` | tag coverage | `tests/tags.rs` | keep |
 

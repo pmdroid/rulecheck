@@ -6,8 +6,6 @@ description: Copyable, tested examples for every Rulecheck matcher and common sc
 import { Code } from '@astrojs/starlight/components';
 import literal from '../../../examples/rules/literal.rule.ts?raw';
 import regex from '../../../examples/rules/regex.rule.ts?raw';
-import path from '../../../examples/rules/path.rule.ts?raw';
-import scope from '../../../examples/rules/scope.rule.ts?raw';
 import exclude from '../../../examples/rules/exclude.rule.ts?raw';
 import exclusionSets from '../../../examples/rules/exclusion-sets.rule.ts?raw';
 import generatedSet from '../../../examples/sets/generated.set.ts?raw';
@@ -17,7 +15,6 @@ import multiScope from '../../../examples/rules/multi-scope.rule.ts?raw';
 import pathGlobs from '../../../examples/rules/path-globs.rule.ts?raw';
 import pathAnchors from '../../../examples/rules/path-anchors.rule.ts?raw';
 import syntax from '../../../examples/rules/syntax.rule.ts?raw';
-import syntaxReuse from '../../../examples/rules/syntax-reuse.rule.ts?raw';
 import syntaxRust from '../../../examples/rules/syntax-rust.rule.ts?raw';
 import syntaxGo from '../../../examples/rules/syntax-go.rule.ts?raw';
 import syntaxPython from '../../../examples/rules/syntax-python.rule.ts?raw';
@@ -88,9 +85,20 @@ When the condition is about where the text sits, such as in a comment, a string 
 
 ## Forbidden path
 
-Stop a local-only path from entering Git. No `pattern` or fixture `content` is needed. A finding is always reported at line 1, column 1. No matching tracked regular file is a pass.
+Stop local-only and machine-specific paths from entering Git. No `pattern` or fixture `content` is needed. A finding is always reported at line 1, column 1. No matching tracked regular file is a pass.
 
-<Code code={path} lang="ts" title="path.rule.ts" />
+The entries in `paths` are alternatives, and each is an exact repository-relative path or a glob. `*` matches within one path segment, so `config/*.override.toml` doesn't match `config/team/local.override.toml`. An exact path such as `docker-compose.override.yml` matches only at the repository root. The last entry uses `**` for recursive matching, `{private,local}` for alternatives, `[0-9]` for a character range, and `?` for one non-separator character. Use forward slashes in all path patterns.
+
+<Code code={pathGlobs} lang="ts" title="path-globs.rule.ts" />
+
+The runner checks a clean checkout that holds every path the fixtures expect to pass. Then it adds the four forbidden files and expects:
+
+```text
+config/local.override.toml:1:1: [config/no-machine-specific-files] Keep machine-specific files out of Git.
+config/private-2b.toml:1:1: [config/no-machine-specific-files] Keep machine-specific files out of Git.
+config/team/local-1a.toml:1:1: [config/no-machine-specific-files] Keep machine-specific files out of Git.
+docker-compose.override.yml:1:1: [config/no-machine-specific-files] Keep machine-specific files out of Git.
+```
 
 ## Forbidden path with an anchor
 
@@ -107,7 +115,7 @@ rulecheck: one or more forbidden-path rules found none of their anchors
 
 Update `paths` and `anchors` together when you move the directory. Some rules have no natural anchor:
 
-- **Repository-root paths** such as `docker-compose.override.yml` in the [glob recipe](#exact-paths-and-advanced-globs). The root can't move, so there's nothing to anchor. Leave `anchors` out.
+- **Repository-root paths** such as `docker-compose.override.yml` in the [forbidden-path recipe](#forbidden-path). The root can't move, so there's nothing to anchor. Leave `anchors` out.
 - **Paths that are forbidden everywhere**, such as `**/*.pem` or `**/.env`. The rule guards no single directory, so an empty match is the clean result. Leave `anchors` out.
 - **A directory with no file that always exists.** Anchor the closest file that does, such as the package manifest one level up (`services/billing/package.json`). Don't add a placeholder file only to anchor the rule unless the team will keep it.
 
@@ -115,11 +123,20 @@ An anchor must not match a fixture that expects a finding, because a forbidden f
 
 `anchors` doesn't change the matcher digest, so a [baseline](../baselines/) recorded before you add it still applies. Rulecheck releases from before `anchors` reject a policy that uses it as an unknown field (exit 2). Before you add it, make sure every evaluator that checks the repository, including the trusted base tools in CI, is a release that supports it.
 
-## Recursive scope and a negative control
+## Scopes and a negative control
 
-The same marker appears in source and generated files, but only `src/` is in scope. For text rules, at least one tracked file must be in scope or the check cannot judge.
+The entries in `paths` are alternatives, and `**` matches at any depth. Here, both the core package and the API service are checked. The web service and `generated/` contain the same marker but are out of scope. For text rules, at least one tracked file must be in scope or the check cannot judge. Each rule reports only its first match per file, so the second `OLD_NAME` on the same line adds no finding. Columns are one-based Unicode scalar positions, so the Greek letter before the match still counts as one column.
 
-<Code code={scope} lang="ts" title="scope.rule.ts" />
+<Code code={multiScope} lang="ts" title="multi-scope.rule.ts" />
+
+The runner checks a clean checkout, where the marker appears only out of scope or in lowercase. Then it adds the marker in both scopes and expects:
+
+```text
+packages/core/src/index.ts:1:6: [source/no-old-name] Use NEW_NAME instead.
+services/api/index.ts:1:4: [source/no-old-name] Use NEW_NAME instead.
+```
+
+Restoring the clean files passes again.
 
 ## Excluded paths
 
@@ -150,18 +167,6 @@ The runner checks this recipe both ways. With the `exclude` entry removed, the s
 ```
 
 With the `exclude` entry, the same checkout is clean, and a `debugger;` in `scripts/release.ts` is still reported.
-
-## Multiple paths and exact locations
-
-The entries in `paths` are alternatives. Here, both the core package and API service are checked; the web service is not. Each rule reports only its first match per file, so the second `OLD_NAME` on the same line adds no finding. Columns are one-based Unicode scalar positions, so the Greek letter before the match still counts as one column.
-
-<Code code={multiScope} lang="ts" title="multi-scope.rule.ts" />
-
-## Exact paths and advanced globs
-
-Mix an exact repository-relative path with a pattern. This example uses `**` for recursive matching, `{private,local}` for alternatives, `[0-9]` for a character range, and `?` for one non-separator character. In the preceding forbidden-path recipe, `*` matches within one path segment. Use forward slashes in all path patterns.
-
-<Code code={pathGlobs} lang="ts" title="path-globs.rule.ts" />
 
 ## Reading fixture expectations
 
@@ -391,15 +396,24 @@ src/total.ts:2:3: [source/no-function-body-comments] Move the explanation out of
 
 A text regex for comment lines would also report the header, the `TODO` and a `//` line inside a template literal, and it would miss a trailing `return 1; // why`. The [syntax rule reference](../authoring/#syntax-rules) lists the selector fields and when a file cannot be judged.
 
-## Reuse a selector
+## Count syntax nodes
 
-The selector is data. This second rule keeps the same `inside` value and changes only `node`, so it reports `!` non-null assertions in function bodies without an evaluator change. `a !== b`, `!a` and a `!` in a comment or string are not `non_null_expression` nodes.
+The selector is data. This second rule keeps the comment rule's `inside` value and changes only `node`, so it reports `!` non-null assertions in function bodies without an evaluator change. An assertion at the top level isn't in a function body, so it passes. `a !== b`, `!a`, a definite-assignment field such as `name!: string` and a `!` in a comment or string are not `non_null_expression` nodes.
 
-<Code code={syntaxReuse} lang="ts" title="syntax-reuse.rule.ts" />
+A syntax rule reports its first node per file unless its selector sets `matches: "all"`, as this one does. With it, `check --all-matches`, [baselines](../baselines/) and `expectAll` fixtures count every selected node, so a syntax rule can be enabled on a repository that already has findings: record them, then fail only on new ones.
+
+<Code code={syntaxCounted} lang="ts" title="syntax-counted.rule.ts" />
+
+The fifth fixture shows nested nodes: `user!.address!` holds two assertions that both start at `user`, so `expectAll` lists `2:11` twice. In `--format json` the two findings differ in `byteEnd`. The [syntax rule reference](../authoring/#counting-syntax-nodes) defines identity, multiplicity and order.
+
+The runner checks a clean checkout first, with an assertion at the top level of `src/user.ts`. Then it adds two assertions to `src/first.ts`, one in a function declaration and one in an arrow function's expression body. With `--all-matches`, the working tree and the exact commit both report:
 
 ```text
 src/first.ts:2:10: [source/no-non-null-assertion] Check for null or undefined instead of asserting with !.
+src/first.ts:4:39: [source/no-non-null-assertion] Check for null or undefined instead of asserting with !.
 ```
+
+Without the flag, the same file reports only `src/first.ts:2:10`. To adopt the rule, record the existing assertions with `rulecheck baseline --baseline .rulecheck/baseline.json --write`. A later `rulecheck check --baseline .rulecheck/baseline.json` then fails only a file that gains an assertion.
 
 ## Comments in Rust function bodies
 
@@ -442,23 +456,6 @@ The runner checks a clean `src/app/total.py` first. It has a module comment, a d
 ```text
 src/app/total.py:2:5: [source/no-python-function-comments] Move the explanation into a docstring or a name.
 ```
-
-## Count syntax nodes
-
-A syntax rule reports its first node per file unless its selector sets `matches: "all"`. With it, `check --all-matches`, [baselines](../baselines/) and `expectAll` fixtures count every selected node, so a syntax rule can be enabled on a repository that already has findings: record them, then fail only on new ones. This rule counts TypeScript non-null assertions.
-
-<Code code={syntaxCounted} lang="ts" title="syntax-counted.rule.ts" />
-
-The fourth fixture shows nested nodes: `user!.address!` holds two assertions that both start at `user`, so `expectAll` lists `1:11` twice. In `--format json` the two findings differ in `byteEnd`. `!=` and a `!` prefix are other node kinds, so they aren't counted. The [syntax rule reference](../authoring/#counting-syntax-nodes) defines identity, multiplicity and order.
-
-The runner checks a clean `src/user.ts` first. It then adds one assertion on each of two lines. With `--all-matches`, the working tree and the exact commit both report:
-
-```text
-src/user.ts:1:11: [source/count-non-null-assertions] Check for null or undefined instead of asserting with !.
-src/user.ts:2:11: [source/count-non-null-assertions] Check for null or undefined instead of asserting with !.
-```
-
-Without the flag, the same file reports only `src/user.ts:1:11`. To adopt the rule, record the existing assertions with `rulecheck baseline --baseline .rulecheck/baseline.json --write`. A later `rulecheck check --baseline .rulecheck/baseline.json` then fails only a file that gains an assertion.
 
 ## A key every entry must declare
 
@@ -506,19 +503,19 @@ deploy/prod.yml:3:31: [config/no-placeholder-url] Set database-url to the servic
 
 ## A typed JSON value
 
-`format: "json"` reads `.json` files as strict JSON, and JSON keeps types: `value: true` matches only the boolean `true`, so the string `"true"`, `false` and `null` are all findings. This rule requires `"private": true` in every workspace package manifest. Keys compare after decoding escapes, so `"priv\u0061te"` is the same key. A nested `private` and a `package.json` outside `packages/*/` aren't checked. The [structured JSON reference](../authoring/#structured-json-rules) lists the scalar rules and the files that cannot be judged.
+`format: "json"` reads `.json` files as strict JSON, and JSON keeps types: `value: true` matches only the boolean `true`, so the string `"true"`, `false` and `null` are all findings. Requiring `"private": true` in every workspace package manifest takes two rules on the same path, because `equals` reports nothing when the key is missing. The first rule checks the value. The second asserts `present`; a key set to `null` is present, and the first rule reports its value. Keys compare after decoding escapes, so `"priv\u0061te"` is the same key. A nested `private` and a `package.json` outside `packages/*/` aren't checked. The [structured JSON reference](../authoring/#structured-json-rules) lists the scalar rules and the files that cannot be judged.
 
 <Code code={structuredJson} lang="ts" title="structured-json.rule.ts" />
 
-The runner checks a clean workspace, then sets `private` to the string `"true"` and expects:
+<Code code={structuredJsonPresent} lang="ts" title="structured-json-present.rule.ts" />
+
+The runner checks each rule against its own clean workspace. For the first rule it then sets `private` to the string `"true"` and expects:
 
 ```text
 packages/ui/package.json:1:34: [packages/private-true] Set "private": true, a boolean, in the package manifest.
 ```
 
-`equals` reports nothing when the key is missing, so a companion rule asserts `present` on the same path. A key set to `null` is present; the first rule reports its value.
-
-<Code code={structuredJsonPresent} lang="ts" title="structured-json-present.rule.ts" />
+For the second it adds a package without the key and expects:
 
 ```text
 packages/api/package.json:1:1: [packages/private-declared] Add "private": true to the package manifest.

@@ -31,15 +31,9 @@ const recipes = {
     + "src/app.ts:1:12: [source/no-todo-markers] Resolve the marker or move it to the issue tracker.\n"
     + "src/app.ts:2:11: [source/no-todo-markers] Resolve the marker or move it to the issue tracker.",
     ["--all-matches"]),
-  path: recipe({ "config/app.toml": "# normal configuration\n" },
-    { "config/local.override.toml": "" },
-    "config/local.override.toml:1:1: [config/no-local-overrides] Move the local override outside the tracked checkout."),
   "path-anchors": recipe({ "services/billing/config/app.toml": "port = 8080\n" },
     { "services/billing/config/dev.local.toml": "" },
     "services/billing/config/dev.local.toml:1:1: [config/no-service-overrides] Keep local overrides out of Git."),
-  scope: recipe({ "src/app.ts": "currentMarker();\n", "generated/app.ts": "legacyMarker();\n" },
-    { "src/app.ts": "legacyMarker();\n" },
-    "src/app.ts:1:1: [source/no-legacy-marker] Replace the legacy marker in source."),
   exclude: recipe({
     "src/app.ts": "logger.info(user);\n",
     "src/generated/client.ts": "console.log(user);\n",
@@ -60,17 +54,21 @@ const recipes = {
     "packages/core/src/index.ts": "// NEW_NAME\n",
     "services/api/index.ts": "// old_name\n",
     "services/web/index.ts": "// OLD_NAME\n",
+    "generated/core/index.ts": "// OLD_NAME\n",
   }, {
     "packages/core/src/index.ts": "// π OLD_NAME OLD_NAME\n",
     "services/api/index.ts": "// OLD_NAME\n",
   }, "packages/core/src/index.ts:1:6: [source/no-old-name] Use NEW_NAME instead.\n"
     + "services/api/index.ts:1:4: [source/no-old-name] Use NEW_NAME instead."),
   "path-globs": recipe({
+    "config/app.toml": "# normal configuration\n", "config/team/local.override.toml": "",
     "config/team/safe-1a.toml": "", "config/team/local-aa.toml": "",
     "config/team/local-1ab.toml": "", "examples/docker-compose.override.yml": "",
   }, {
-    "config/private-2b.toml": "", "config/team/local-1a.toml": "", "docker-compose.override.yml": "",
-  }, "config/private-2b.toml:1:1: [config/no-machine-specific-files] Keep machine-specific files out of Git.\n"
+    "config/local.override.toml": "", "config/private-2b.toml": "", "config/team/local-1a.toml": "",
+    "docker-compose.override.yml": "",
+  }, "config/local.override.toml:1:1: [config/no-machine-specific-files] Keep machine-specific files out of Git.\n"
+    + "config/private-2b.toml:1:1: [config/no-machine-specific-files] Keep machine-specific files out of Git.\n"
     + "config/team/local-1a.toml:1:1: [config/no-machine-specific-files] Keep machine-specific files out of Git.\n"
     + "docker-compose.override.yml:1:1: [config/no-machine-specific-files] Keep machine-specific files out of Git."),
   message: recipe({ "config/app.toml": "cache = true\n" },
@@ -83,13 +81,12 @@ const recipes = {
     "src/hint.tsx": "export const Hint = () => <p>// type a path</p>;\n",
   }, { "src/total.ts": "export function total(xs: number[]): number {\n  // add them up\n  return xs.reduce((a, b) => a + b, 0);\n}\n" },
   "src/total.ts:2:3: [source/no-function-body-comments] Move the explanation out of the function body or into a name."),
-  "syntax-reuse": recipe({ "src/first.ts": "export function first(xs: string[]): string {\n  return xs[0] ?? \"\";\n}\n" },
-    { "src/first.ts": "export function first(xs: string[]): string {\n  return xs[0]!;\n}\n" },
-    "src/first.ts:2:10: [source/no-non-null-assertion] Check for null or undefined instead of asserting with !."),
-  "syntax-counted": recipe({ "src/user.ts": "export const name = user?.name ?? \"\";\n" },
-    { "src/user.ts": "const a = user!.name;\nconst b = list[0]!;\n" },
-    "src/user.ts:1:11: [source/count-non-null-assertions] Check for null or undefined instead of asserting with !.\n"
-    + "src/user.ts:2:11: [source/count-non-null-assertions] Check for null or undefined instead of asserting with !.",
+  "syntax-counted": recipe({
+    "src/first.ts": "export function first(xs: string[]): string {\n  return xs[0] ?? \"\";\n}\n",
+    "src/user.ts": "export const name = user!.name;\n",
+  }, { "src/first.ts": "export function first(xs: string[]): string {\n  return xs[0]!;\n}\nexport const last = (xs: string[]) => xs[xs.length - 1]!;\n" },
+  "src/first.ts:2:10: [source/no-non-null-assertion] Check for null or undefined instead of asserting with !.\n"
+    + "src/first.ts:4:39: [source/no-non-null-assertion] Check for null or undefined instead of asserting with !.",
     ["--all-matches"]),
   "syntax-rust": recipe({
     "src/lib.rs": '//! Totals for the report.\n/// Sums the values.\npub fn total(xs: &[i32]) -> i32 {\n    // TODO: overflow check\n    let sep = "// none";\n    let _ = sep;\n    xs.iter().sum()\n}\n\npub fn read(p: *const i32) -> i32 {\n    // SAFETY: callers pass a valid pointer.\n    unsafe { *p }\n}\n',
@@ -313,7 +310,7 @@ for (const [name, { clean, bad, finding, args: flags }] of Object.entries(recipe
       assert.equal(refused.stdout, "");
       assert.match(refused.stderr, message);
     }
-    if (name === "scope") {
+    if (name === "multi-scope") {
       write(clean);
       scan();
     }

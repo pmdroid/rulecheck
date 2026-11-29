@@ -1,5 +1,5 @@
 //! Pins the `syntax` rule kind: the TypeScript/TSX comment selector from the
-//! cookbook, a second rule that reuses it with no evaluator change, a shadow
+//! cookbook, a second rule that reuses it, counted, with no evaluator change, a shadow
 //! comparison against the existing regex text checker, files that cannot be
 //! judged, and the exact parser and grammar versions. The Rust, Go and Python
 //! recipes pin the same selector over the other languages.
@@ -13,7 +13,7 @@ use std::process::{Command, Output, Stdio};
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 const COMMENTS: &str = include_str!("../docs/examples/rules/syntax.rule.ts");
-const REUSE: &str = include_str!("../docs/examples/rules/syntax-reuse.rule.ts");
+const COUNTED: &str = include_str!("../docs/examples/rules/syntax-counted.rule.ts");
 const RUST: &str = include_str!("../docs/examples/rules/syntax-rust.rule.ts");
 const GO: &str = include_str!("../docs/examples/rules/syntax-go.rule.ts");
 const PYTHON: &str = include_str!("../docs/examples/rules/syntax-python.rule.ts");
@@ -133,24 +133,27 @@ fn findings(result: &str) -> Vec<(String, String, u64, u64, u64, u64)> {
 fn cookbook_rules_pass_their_fixtures_and_match_the_schema() {
     let (repo, policy) = repo_with(&[
         ("syntax.rule.ts", COMMENTS),
-        ("syntax-reuse.rule.ts", REUSE),
+        ("syntax-counted.rule.ts", COUNTED),
     ]);
     assert_eq!(
         run(cli(&["test"], &policy, repo.path()), 0),
-        "21 fixtures passed\n"
+        "27 fixtures passed\n"
     );
     let schema: Value = serde_json::from_str(include_str!("../schema/policy-v1.json")).unwrap();
     let value: Value = serde_json::from_slice(&policy).unwrap();
     assert_eq!(common::violations(&schema, &value), Vec::<String>::new());
 
-    // Both rules share one selector shape and differ only in the node kind.
+    // Both rules share one selector shape. The reuse changes the node kind and
+    // opts in to counting, nothing else.
     let rules = value["rules"].as_array().unwrap();
     assert_eq!(
         rules[0]["selector"]["inside"],
         rules[1]["selector"]["inside"]
     );
     assert_eq!(rules[0]["selector"]["node"], "non_null_expression");
+    assert_eq!(rules[0]["selector"]["matches"], "all");
     assert_eq!(rules[1]["selector"]["node"], "comment");
+    assert_eq!(rules[1]["selector"].get("matches"), None);
 }
 
 #[test]
@@ -190,7 +193,7 @@ fn schema_requires_exactly_one_matcher_per_kind() {
 fn selector_reports_the_first_real_function_body_comment_per_file() {
     let (repo, policy) = repo_with(&[
         ("syntax.rule.ts", COMMENTS),
-        ("syntax-reuse.rule.ts", REUSE),
+        ("syntax-counted.rule.ts", COUNTED),
     ]);
     let root = repo.path();
     write(
