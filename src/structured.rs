@@ -16,8 +16,14 @@
 //!   selected too, every match is selected once even when several current
 //!   nodes contain it, and matches come in source order. The name is one exact
 //!   key: no wildcards, patterns or JSONPath. The walk reads every node of the
-//!   searched subtrees, so an alias or a `<<` merge key anywhere in them
-//!   cannot be judged, since either could hide a match.
+//!   searched subtrees, so a `<<` merge key anywhere in them cannot be judged,
+//!   since it could hide a match.
+//! - A YAML alias (`*name`) stands for its anchored node in the same document.
+//!   Every step, filter, assertion and walk follows it to that node without
+//!   copying it, so one anchored node can be selected through several logical
+//!   paths. Each is evaluated on its own: a finding about the node itself
+//!   points at the authored node, and one about the key that selected it at
+//!   that key. Identical findings are reported once.
 //! - `each` with `where` keeps only the entries that are mappings whose `key`
 //!   holds a scalar equal to `equals` or matching the `matches` regex. An
 //!   entry without that key, or with a non-scalar value there, is dropped.
@@ -42,23 +48,34 @@
 //!   `null` only null. Numbers never equal a rule value and never match a
 //!   regex, because Rulecheck does not coerce them. Keys are always strings.
 //!   A JSON file is one document, and `<<` is an ordinary JSON key.
-//! - A file that does not parse, has a duplicate key in any mapping (for JSON,
-//!   after decoding escapes), nests deeper or holds more nodes than the limits
-//!   cannot be judged. So can a path, filter or assertion that reaches a YAML
-//!   alias or looks up keys in a mapping with a YAML `<<` merge key, because
-//!   Rulecheck does not expand either.
+//! - A file that does not parse (including an alias without an earlier anchor
+//!   in its document), has a duplicate key in any mapping (for JSON, after
+//!   decoding escapes), nests deeper or holds more nodes than the limits
+//!   cannot be judged. So can a path, filter or assertion that looks up keys
+//!   in a mapping with a YAML `<<` merge key, because Rulecheck does not
+//!   expand merge keys, and one that follows an alias back into a node
+//!   already on its logical path (a cycle), nests deeper than `MAX_DEPTH`
+//!   through aliases, or reads more than `MAX_READS` nodes in the file.
 use crate::dialect;
 use crate::policy::{Result, Span};
 use regex::Regex;
 use saphyr_parser::{Event, Parser};
 use serde::Deserialize;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
 const MAX_SEGMENTS: usize = 16;
 const MAX_VALUE: usize = 1024;
 const MAX_KEYS: usize = 64;
 pub const MAX_DEPTH: usize = 128;
 pub const MAX_NODES: usize = 200_000;
+/// Node reads a check may make in one file, counting a node again each time
+/// a step, a filter, an assertion or a walk reads it, through an alias or
+/// not. In a file without aliases a segment reads each node at most once,
+/// its `where` filter at most once more, and `has-path` at most once per
+/// segment, so such a file stays at or below 48 reads per node: the budget
+/// only stops repeated references.
+pub const MAX_READS: usize = 64 * MAX_NODES;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -468,11 +485,16 @@ impl Extractor {
             Take::Value => "value",
         };
         let mut values = Vec::new();
+        // A node reached through several aliases is one authored value.
+        let mut taken = HashSet::new();
+        let mut reads = 0;
         for document in &documents {
             let nodes = &document.nodes;
-            for selected in select(document, &self.path)?.0 {
+            let mut walk = Walk::new(document, &mut reads);
+            for selected in select(&mut walk, &self.path)?.0 {
                 let index = match self.take {
-                    Take::Key => selected.at,
+                    // An alias key takes the text of its anchored scalar.
+                    Take::Key => resolved(nodes, selected.at),
                     Take::Value => selected.node,
                 };
                 let node = &nodes[index];
@@ -497,14 +519,17 @@ impl Extractor {
                             node.column
                         ));
                     }
-                    Value::Scalar(text, _) => values.push((
-                        text.clone(),
-                        Span {
-                            start: node.start,
-                            end: node.end,
-                        },
-                    )),
-                    Value::Alias => return Err(alias(node)),
+                    Value::Scalar(text, _) => {
+                        if taken.insert(index) {
+                            values.push((
+                                text.clone(),
+                                Span {
+                                    start: node.start,
+                                    end: node.end,
+                                },
+                            ));
+                        }
+                    }
                     value => {
                         let kind = match value {
                             Value::Sequence(_) => "a sequence",
@@ -539,7 +564,9 @@ enum Value {
     Sequence(Vec<usize>),
     /// Key and value node pairs, in source order.
     Mapping(Vec<(usize, usize)>),
-    Alias,
+    /// A YAML alias and the node its anchor names, earlier in the same
+    /// document. The anchored node is shared, never copied.
+    Alias(usize),
 }
 
 struct Node {
@@ -549,6 +576,11 @@ struct Node {
     /// One-based line and column of `start`, for messages.
     line: usize,
     column: usize,
+    /// Containers around the node in the document as written.
+    depth: usize,
+    /// The last node index of the node's subtree. Nodes are numbered in
+    /// source order, so the subtree is `index..=last`.
+    last: usize,
 }
 
 /// One parsed document: its nodes and the index of its root node.
@@ -557,12 +589,257 @@ struct Document {
     root: usize,
 }
 
+/// An alias that a selection followed, and the aliases followed before it:
+/// the logical path from the document root runs down the authored tree to
+/// the first alias, jumps to its anchored node, runs down from there to the
+/// next alias, and so on.
+struct Frame {
+    /// The alias node.
+    site: usize,
+    /// The anchored node it names.
+    target: usize,
+    /// The logical depth of the alias, which the anchored node takes.
+    depth: usize,
+    parent: Trail,
+}
+
+/// The aliases a selection followed, the latest first; `None` for a node
+/// reached without any.
+type Trail = Option<Rc<Frame>>;
+
 /// A selected node and where a finding about it points: the key that
-/// selected it, or the node itself.
-#[derive(Clone, Copy)]
+/// selected it, or the node itself. `node` is never an alias: steps follow
+/// aliases to the authored node, and `trail` records how.
+#[derive(Clone)]
 struct Selected {
     node: usize,
     at: usize,
+    trail: Trail,
+}
+
+/// The node an alias names, or the node itself.
+fn resolved(nodes: &[Node], index: usize) -> usize {
+    match nodes[index].value {
+        Value::Alias(target) => target,
+        _ => index,
+    }
+}
+
+/// One document being checked, with the file's shared read budget.
+struct Walk<'a> {
+    nodes: &'a [Node],
+    root: usize,
+    reads: &'a mut usize,
+}
+
+impl<'a> Walk<'a> {
+    fn new(document: &'a Document, reads: &'a mut usize) -> Self {
+        Self {
+            nodes: &document.nodes,
+            root: document.root,
+            reads,
+        }
+    }
+
+    /// Charges `count` node reads to the file's budget.
+    fn read(&mut self, count: usize) -> Result<()> {
+        *self.reads += count;
+        if *self.reads > MAX_READS {
+            return Err(format!(
+                "the structure check reads more than {MAX_READS} nodes in the file, counting a \
+                 node again each time a YAML alias leads to it; reference large anchors less \
+                 often or narrow the path scope"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Whether `inner` is `outer` or below it in the authored tree.
+    fn holds(&self, outer: usize, inner: usize) -> bool {
+        outer <= inner && inner <= self.nodes[outer].last
+    }
+
+    /// The node in the child slot `index` on the logical path `trail`: the
+    /// node itself, or for an alias the anchored node, with the alias added
+    /// to the trail. Following an alias into a node that is already on the
+    /// logical path is a cycle, and a node deeper than `MAX_DEPTH` on its
+    /// logical path cannot be judged.
+    fn enter(&self, index: usize, trail: &Trail) -> Result<(usize, Trail)> {
+        let nodes = self.nodes;
+        let depth = match trail {
+            None => nodes[index].depth,
+            Some(frame) => frame.depth + nodes[index].depth - nodes[frame.target].depth,
+        };
+        if depth > MAX_DEPTH {
+            let site = match (&nodes[index].value, trail) {
+                (Value::Alias(_), _) | (_, None) => &nodes[index],
+                (_, Some(frame)) => &nodes[frame.site],
+            };
+            return Err(format!(
+                "the structure path nests deeper than {MAX_DEPTH} levels through the YAML alias \
+                 at {}:{}; write the value out or narrow the path scope",
+                site.line, site.column
+            ));
+        }
+        let Value::Alias(target) = nodes[index].value else {
+            return Ok((index, trail.clone()));
+        };
+        // Each authored run of the logical path goes from its top (the
+        // root, or an anchored node it jumped to) down to its bottom (the
+        // next alias), so the target is on the path when a run passes it.
+        let (mut bottom, mut frame) = (index, trail.as_deref());
+        loop {
+            let top = frame.map_or(self.root, |frame| frame.target);
+            if self.holds(top, target) && self.holds(target, bottom) {
+                let (alias, anchor) = (&nodes[index], &nodes[target]);
+                return Err(format!(
+                    "the structure path follows the YAML alias at {}:{} into its anchored node \
+                     at {}:{}, which the path is already inside, so the structure is cyclic; \
+                     break the cycle or narrow the path scope",
+                    alias.line, alias.column, anchor.line, anchor.column
+                ));
+            }
+            let Some(next) = frame else { break };
+            (bottom, frame) = (next.site, next.parent.as_deref());
+        }
+        Ok((
+            target,
+            Some(Rc::new(Frame {
+                site: index,
+                target,
+                depth,
+                parent: trail.clone(),
+            })),
+        ))
+    }
+
+    /// The first entry of a mapping whose key text is `key`, charging every
+    /// pair to the budget.
+    fn lookup(&mut self, pairs: &[(usize, usize)], key: &str) -> Result<Option<(usize, usize)>> {
+        self.read(pairs.len())?;
+        let nodes = self.nodes;
+        Ok(pairs
+            .iter()
+            .copied()
+            .find(|&(k, _)| key_text(nodes, k) == Some(key)))
+    }
+
+    /// Applies one fixed step to a selected node, adding what it selects.
+    fn step(&mut self, step: &Step, selected: &Selected, next: &mut Vec<Selected>) -> Result<()> {
+        let nodes = self.nodes;
+        let node = &nodes[selected.node];
+        let trail = &selected.trail;
+        match (step, &node.value) {
+            (Step::Key(key), Value::Mapping(pairs)) => {
+                no_merge(nodes, pairs, node)?;
+                if let Some((k, v)) = self.lookup(pairs, key)? {
+                    let (node, trail) = self.enter(v, trail)?;
+                    next.push(Selected { node, at: k, trail });
+                }
+            }
+            (Step::Index(index), Value::Sequence(items)) => {
+                self.read(1)?;
+                if let Some(&item) = items.get(*index) {
+                    let (node, trail) = self.enter(item, trail)?;
+                    next.push(Selected {
+                        node,
+                        at: node,
+                        trail,
+                    });
+                }
+            }
+            (Step::Each(Each::Mapping, filter), Value::Mapping(pairs)) => {
+                no_merge(nodes, pairs, node)?;
+                self.read(pairs.len())?;
+                for &(k, v) in pairs {
+                    let (node, trail) = self.enter(v, trail)?;
+                    if self.kept(node, &trail, filter)? {
+                        next.push(Selected { node, at: k, trail });
+                        selections(next)?;
+                    }
+                }
+            }
+            (Step::Each(Each::Sequence, filter), Value::Sequence(items)) => {
+                self.read(items.len())?;
+                for &item in items {
+                    let (node, trail) = self.enter(item, trail)?;
+                    if self.kept(node, &trail, filter)? {
+                        next.push(Selected {
+                            node,
+                            at: node,
+                            trail,
+                        });
+                        selections(next)?;
+                    }
+                }
+            }
+            _ => {}
+        }
+        selections(next)
+    }
+
+    /// Whether an `each` entry passes its `where` filter: a mapping whose key
+    /// holds a scalar that passes the test.
+    fn kept(
+        &mut self,
+        index: usize,
+        trail: &Trail,
+        filter: &Option<(String, Text)>,
+    ) -> Result<bool> {
+        let Some((key, test)) = filter else {
+            return Ok(true);
+        };
+        let nodes = self.nodes;
+        let node = &nodes[index];
+        let Value::Mapping(pairs) = &node.value else {
+            return Ok(false);
+        };
+        no_merge(nodes, pairs, node)?;
+        let Some((_, v)) = self.lookup(pairs, key)? else {
+            return Ok(false);
+        };
+        let (value, _) = self.enter(v, trail)?;
+        let value = &nodes[value];
+        Ok(matches!(value.value, Value::Scalar(..)) && test.test(value))
+    }
+
+    /// Whether the key and index steps of `path` all find a node from a
+    /// selected node.
+    fn reaches(&mut self, selected: &Selected, path: &[Step]) -> Result<bool> {
+        let nodes = self.nodes;
+        let (mut index, mut trail) = (selected.node, selected.trail.clone());
+        for step in path {
+            let node = &nodes[index];
+            let child = match (step, &node.value) {
+                (Step::Key(key), Value::Mapping(pairs)) => {
+                    no_merge(nodes, pairs, node)?;
+                    self.lookup(pairs, key)?.map(|(_, v)| v)
+                }
+                (Step::Index(at), Value::Sequence(items)) => {
+                    self.read(1)?;
+                    items.get(*at).copied()
+                }
+                _ => None,
+            };
+            let Some(child) = child else {
+                return Ok(false);
+            };
+            (index, trail) = self.enter(child, &trail)?;
+        }
+        Ok(true)
+    }
+}
+
+/// A segment may hold at most `MAX_NODES` selections, as many as a file
+/// without aliases can give it, so repeated references cannot fill memory.
+fn selections(next: &[Selected]) -> Result<()> {
+    if next.len() > MAX_NODES {
+        return Err(format!(
+            "the structure path selects more than {MAX_NODES} nodes in one segment through YAML \
+             aliases; reference large anchors less often or narrow the path scope"
+        ));
+    }
+    Ok(())
 }
 
 impl StructuredMatcher {
@@ -581,55 +858,47 @@ impl StructuredMatcher {
             Format::Yaml => parse(content)?,
             Format::Json => parse_json(content)?,
         };
-        let mut spans = Vec::new();
+        // A node reached through several aliases is one authored finding.
+        let mut spans = BTreeSet::new();
         if documents.is_empty() && matches!(self.check, Check::Present) {
-            spans.push(Span { start: 0, end: 0 });
+            spans.insert(Span { start: 0, end: 0 });
         }
+        let mut reads = 0;
         for document in &documents {
-            self.check(content, document, &mut spans)?;
+            self.check(content, &mut Walk::new(document, &mut reads), &mut spans)?;
         }
-        spans.sort();
-        spans.dedup();
-        spans.truncate(limit);
-        Ok(spans)
+        Ok(spans.into_iter().take(limit).collect())
     }
 
-    fn check(&self, content: &str, document: &Document, spans: &mut Vec<Span>) -> Result<()> {
-        let nodes = &document.nodes;
-        let (current, deepest) = select(document, &self.path)?;
+    fn check(&self, content: &str, walk: &mut Walk, spans: &mut BTreeSet<Span>) -> Result<()> {
+        let nodes = walk.nodes;
+        let (current, deepest) = select(walk, &self.path)?;
 
         let span = |index: usize| Span {
             start: nodes[index].start,
             end: nodes[index].end,
         };
-        // Every assertion but present reads the selected node itself, so an
-        // alias there cannot be judged.
-        if !matches!(self.check, Check::Present | Check::Absent) {
-            for selected in &current {
-                let node = &nodes[selected.node];
-                if let Value::Alias = node.value {
-                    return Err(alias(node));
-                }
-            }
-        }
+        // Each logical selection is evaluated on its own, in its context.
         for selected in &current {
             let node = &nodes[selected.node];
             match (&self.check, &node.value) {
                 (Check::Present, _) => {}
-                (Check::Absent, _) => spans.push(span(selected.at)),
+                (Check::Absent, _) => {
+                    spans.insert(span(selected.at));
+                }
                 (Check::Equals(value), _) => {
                     if !value.test(node) {
-                        spans.push(span(selected.node));
+                        spans.insert(span(selected.node));
                     }
                 }
                 (Check::NotEquals(value), _) => {
                     if value.test(node) {
-                        spans.push(span(selected.node));
+                        spans.insert(span(selected.node));
                     }
                 }
                 (Check::Matches(regex), _) => {
                     if !text(node).is_some_and(|text| regex.is_match(text)) {
-                        spans.push(span(selected.node));
+                        spans.insert(span(selected.node));
                     }
                 }
                 // A string-like scalar reports its first match; a JSON number,
@@ -639,56 +908,64 @@ impl StructuredMatcher {
                     if let Some(text) = text(node)
                         && let Some(found) = regex.find(text)
                     {
-                        spans.push(locate(content, node, text, found.start(), found.end()));
+                        spans.insert(locate(content, node, text, found.start(), found.end()));
                     }
                 }
-                (Check::NotMatches(_), _) => spans.push(span(selected.node)),
+                (Check::NotMatches(_), _) => {
+                    spans.insert(span(selected.node));
+                }
                 (Check::HasKey(key), Value::Mapping(pairs)) => {
                     no_merge(nodes, pairs, node)?;
-                    if lookup(nodes, pairs, key).is_none() {
-                        spans.push(span(selected.at));
+                    if walk.lookup(pairs, key)?.is_none() {
+                        spans.insert(span(selected.at));
                     }
                 }
                 (Check::HasPath(path), _) => {
-                    if !reaches(nodes, selected.node, path)? {
-                        spans.push(span(selected.at));
+                    if !walk.reaches(selected, path)? {
+                        spans.insert(span(selected.at));
                     }
                 }
                 (Check::ExactKeys(keys), Value::Mapping(pairs)) => {
                     no_merge(nodes, pairs, node)?;
+                    walk.read(pairs.len())?;
                     let mut seen = 0;
                     for &(k, _) in pairs {
-                        match text(&nodes[k]) {
+                        match key_text(nodes, k) {
                             Some(text) if keys.contains(text) => seen += 1,
-                            _ => spans.push(span(k)),
+                            _ => {
+                                spans.insert(span(k));
+                            }
                         }
                     }
                     // Keys are unique in the file and in the assertion, so
                     // fewer matches than keys means one is missing.
                     if seen < keys.len() {
-                        spans.push(span(selected.at));
+                        spans.insert(span(selected.at));
                     }
                 }
                 (Check::Contains(value), Value::Sequence(items)) => {
-                    if !items.iter().any(|&item| value.test(&nodes[item])) {
-                        if let Some(&item) = items
-                            .iter()
-                            .find(|&&item| matches!(nodes[item].value, Value::Alias))
-                        {
-                            return Err(alias(&nodes[item]));
+                    walk.read(items.len())?;
+                    let mut found = false;
+                    for &item in items {
+                        let (item, _) = walk.enter(item, &selected.trail)?;
+                        if value.test(&nodes[item]) {
+                            found = true;
+                            break;
                         }
-                        spans.push(span(selected.at));
+                    }
+                    if !found {
+                        spans.insert(span(selected.at));
                     }
                 }
                 (Check::HasKey(_) | Check::ExactKeys(_) | Check::Contains(_), _) => {
-                    spans.push(span(selected.at))
+                    spans.insert(span(selected.at));
                 }
             }
         }
         if let Check::Present = self.check
             && current.is_empty()
         {
-            spans.push(span(deepest));
+            spans.insert(span(deepest));
         }
         Ok(())
     }
@@ -696,59 +973,25 @@ impl StructuredMatcher {
 
 /// Walks `path` from the document root. Returns the selected nodes and the
 /// deepest node the walk reached, for a `present` finding.
-fn select(document: &Document, path: &[Step]) -> Result<(Vec<Selected>, usize)> {
-    let nodes = &document.nodes;
+fn select(walk: &mut Walk, path: &[Step]) -> Result<(Vec<Selected>, usize)> {
+    let root = walk.root;
     let mut current = vec![Selected {
-        node: document.root,
-        at: document.root,
+        node: root,
+        at: root,
+        trail: None,
     }];
-    let mut deepest = document.root;
+    let mut deepest = root;
     for step in path {
-        let mut next = Vec::new();
-        if let Step::Descendant(key) = step {
-            next = descend(nodes, &current, key)?;
-        }
-        for selected in &current {
-            let node = &nodes[selected.node];
-            match (step, &node.value) {
-                (_, Value::Alias) => return Err(alias(node)),
-                (Step::Key(key), Value::Mapping(pairs)) => {
-                    no_merge(nodes, pairs, node)?;
-                    if let Some(v) = lookup(nodes, pairs, key) {
-                        next.push(v);
-                    }
+        let next = match step {
+            Step::Descendant(key) => descend(walk, &current, key)?,
+            _ => {
+                let mut next = Vec::new();
+                for selected in &current {
+                    walk.step(step, selected, &mut next)?;
                 }
-                (Step::Index(index), Value::Sequence(items)) => {
-                    if let Some(&item) = items.get(*index) {
-                        next.push(Selected {
-                            node: item,
-                            at: item,
-                        });
-                    }
-                }
-                (Step::Each(Each::Mapping, filter), Value::Mapping(pairs)) => {
-                    no_merge(nodes, pairs, node)?;
-                    for &(k, v) in pairs {
-                        if kept(nodes, v, filter)? {
-                            next.push(Selected { node: v, at: k });
-                        }
-                    }
-                }
-                (Step::Each(Each::Sequence, filter), Value::Sequence(items)) => {
-                    for &item in items {
-                        if kept(nodes, item, filter)? {
-                            next.push(Selected {
-                                node: item,
-                                at: item,
-                            });
-                        }
-                    }
-                }
-                // Selected above, for all current nodes at once.
-                (Step::Descendant(_), _) => {}
-                _ => {}
+                next
             }
-        }
+        };
         if next.is_empty() {
             return Ok((next, deepest));
         }
@@ -759,78 +1002,70 @@ fn select(document: &Document, path: &[Step]) -> Result<(Vec<Selected>, usize)> 
 }
 
 /// Every mapping value under a key named `key`, at any depth of the subtrees
-/// of `starts` and in those nodes themselves, selected at its key. The walk
-/// is iterative and reads each node once, however the subtrees overlap, so
-/// a step costs at most the file's node count, which the parser bounds.
-/// Each match is selected once, in source order: node indices follow the
-/// source because the parsers add nodes as they read them.
-fn descend(nodes: &[Node], starts: &[Selected], key: &str) -> Result<Vec<Selected>> {
+/// of `starts` and in those nodes themselves, selected at its key, in source
+/// order. The walk is iterative and follows aliases like any other step, so
+/// an anchored node is read again each time an alias leads to it, and each
+/// read is charged to the budget. A node reached without an alias is read
+/// once, with its whole subtree, however the starts overlap.
+fn descend(walk: &mut Walk, starts: &[Selected], key: &str) -> Result<Vec<Selected>> {
+    let nodes = walk.nodes;
     let mut seen = vec![false; nodes.len()];
     let mut found = Vec::new();
-    let mut stack = Vec::new();
+    // Entries are already resolved: never an alias.
+    let mut stack: Vec<(usize, Trail)> = Vec::new();
     for start in starts {
-        stack.push(start.node);
-        while let Some(index) = stack.pop() {
-            // A node already read was read with its whole subtree.
-            if std::mem::replace(&mut seen[index], true) {
+        stack.push((start.node, start.trail.clone()));
+        while let Some((index, trail)) = stack.pop() {
+            if trail.is_none() && std::mem::replace(&mut seen[index], true) {
                 continue;
             }
+            walk.read(1)?;
             let node = &nodes[index];
             match &node.value {
-                // An alias or a merge key could hide a match, so the walk
-                // cannot pass over one.
-                Value::Alias => return Err(alias(node)),
                 Value::Mapping(pairs) => {
                     no_merge(nodes, pairs, node)?;
+                    let mut children = Vec::with_capacity(pairs.len() * 2);
                     for &(k, v) in pairs {
-                        if is_text(nodes, k, key) {
-                            found.push(Selected { node: v, at: k });
+                        let (value, inner) = walk.enter(v, &trail)?;
+                        if key_text(nodes, k) == Some(key) {
+                            found.push(Selected {
+                                node: value,
+                                at: k,
+                                trail: inner.clone(),
+                            });
+                            selections(&found)?;
                         }
+                        children.push(walk.enter(k, &trail)?);
+                        children.push((value, inner));
                     }
-                    for &(k, v) in pairs.iter().rev() {
-                        stack.extend([v, k]);
-                    }
+                    stack.extend(children.into_iter().rev());
                 }
-                Value::Sequence(items) => stack.extend(items.iter().rev()),
-                Value::Scalar(..) => {}
+                Value::Sequence(items) => {
+                    let mut children = Vec::with_capacity(items.len());
+                    for &item in items {
+                        children.push(walk.enter(item, &trail)?);
+                    }
+                    stack.extend(children.into_iter().rev());
+                }
+                Value::Scalar(..) | Value::Alias(_) => {}
             }
         }
     }
+    // Source order of the selecting keys. A match reached again through the
+    // same followed aliases, from a start inside another, is the same
+    // logical selection; a match reached through other aliases is not.
     found.sort_by_key(|selected| selected.at);
+    let mut unique = HashSet::new();
+    found.retain(|selected| {
+        unique.insert((
+            selected.at,
+            selected
+                .trail
+                .as_ref()
+                .map(|frame| Rc::as_ptr(frame) as usize),
+        ))
+    });
     Ok(found)
-}
-
-/// The value under `key` in a mapping, selected at its key.
-fn lookup(nodes: &[Node], pairs: &[(usize, usize)], key: &str) -> Option<Selected> {
-    pairs
-        .iter()
-        .find(|(k, _)| is_text(nodes, *k, key))
-        .map(|&(k, v)| Selected { node: v, at: k })
-}
-
-/// Whether an `each` entry passes its `where` filter: a mapping whose key
-/// holds a scalar that passes the test.
-fn kept(nodes: &[Node], index: usize, filter: &Option<(String, Text)>) -> Result<bool> {
-    let Some((key, test)) = filter else {
-        return Ok(true);
-    };
-    let node = &nodes[index];
-    match &node.value {
-        Value::Alias => Err(alias(node)),
-        Value::Mapping(pairs) => {
-            no_merge(nodes, pairs, node)?;
-            let Some(selected) = lookup(nodes, pairs, key) else {
-                return Ok(false);
-            };
-            let value = &nodes[selected.node];
-            match &value.value {
-                Value::Scalar(..) => Ok(test.test(value)),
-                Value::Alias => Err(alias(value)),
-                _ => Ok(false),
-            }
-        }
-        _ => Ok(false),
-    }
 }
 
 /// The source range of the decoded bytes `start..end` of a scalar's `text`,
@@ -977,29 +1212,6 @@ fn verbatim(content: &str, node: &Node, text: &str) -> Vec<(usize, usize, usize)
     runs
 }
 
-/// Whether the key and index steps of `path` all find a node from `index`.
-fn reaches(nodes: &[Node], mut index: usize, path: &[Step]) -> Result<bool> {
-    for step in path {
-        let node = &nodes[index];
-        index = match (step, &node.value) {
-            (_, Value::Alias) => return Err(alias(node)),
-            (Step::Key(key), Value::Mapping(pairs)) => {
-                no_merge(nodes, pairs, node)?;
-                match lookup(nodes, pairs, key) {
-                    Some(selected) => selected.node,
-                    None => return Ok(false),
-                }
-            }
-            (Step::Index(at), Value::Sequence(items)) => match items.get(*at) {
-                Some(&item) => item,
-                None => return Ok(false),
-            },
-            _ => return Ok(false),
-        };
-    }
-    Ok(true)
-}
-
 /// The text of a string-like scalar: any YAML scalar or a JSON string.
 fn text(node: &Node) -> Option<&str> {
     match &node.value {
@@ -1008,24 +1220,17 @@ fn text(node: &Node) -> Option<&str> {
     }
 }
 
-fn is_text(nodes: &[Node], index: usize, want: &str) -> bool {
-    text(&nodes[index]) == Some(want)
-}
-
-fn alias(node: &Node) -> String {
-    format!(
-        "the structure path reaches a YAML alias at {}:{}; Rulecheck does not expand aliases, \
-         so write the value out or narrow the path scope",
-        node.line, node.column
-    )
+/// The text of a mapping key; an alias key has the text of its anchored
+/// scalar.
+fn key_text(nodes: &[Node], index: usize) -> Option<&str> {
+    text(&nodes[resolved(nodes, index)])
 }
 
 fn no_merge(nodes: &[Node], pairs: &[(usize, usize)], node: &Node) -> Result<()> {
     // Only YAML has merge keys; `<<` is an ordinary JSON key.
-    if pairs
-        .iter()
-        .any(|(k, _)| matches!(&nodes[*k].value, Value::Scalar(text, Type::Plain) if text == "<<"))
-    {
+    if pairs.iter().any(|&(k, _)| {
+        matches!(&nodes[resolved(nodes, k)].value, Value::Scalar(text, Type::Plain) if text == "<<")
+    }) {
         return Err(format!(
             "the structure path reaches a mapping with a << merge key at {}:{}; Rulecheck does \
              not expand merge keys, so write the keys out or narrow the path scope",
@@ -1092,6 +1297,8 @@ impl Tree {
             end,
             line,
             column,
+            depth: self.open.len(),
+            last: index,
         });
 
         match self.open.last_mut() {
@@ -1100,7 +1307,10 @@ impl Tree {
                 Value::Sequence(items) => items.push(index),
                 Value::Mapping(pairs) => match parent.key.take() {
                     None => {
-                        if let Value::Scalar(text, _) = &self.nodes[index].value {
+                        // An alias key is the scalar its anchor names.
+                        if let Value::Scalar(text, _) =
+                            &self.nodes[resolved(&self.nodes, index)].value
+                        {
                             let keys = parent.keys.as_mut().expect("mappings track keys");
                             if !keys.insert(text.clone()) {
                                 return Err(format!(
@@ -1137,6 +1347,7 @@ impl Tree {
             .open
             .pop()
             .ok_or_else(|| format!("unbalanced {} input", self.format))?;
+        self.nodes[closed.node].last = self.nodes.len() - 1;
         Ok(closed.node)
     }
 
@@ -1161,12 +1372,21 @@ fn parse(content: &str) -> Result<Vec<Document>> {
 
     let mut documents = Vec::new();
     let mut tree = Tree::new("YAML");
+    // The parser numbers anchors and resolves each alias to the latest
+    // anchor of that name in the same document; this maps the numbers to
+    // the anchored nodes of the current document.
+    let mut anchors = HashMap::new();
 
     for event in Parser::new_from_str(content) {
         let (event, span) = event.map_err(|err| {
             let at = err.marker();
+            let hint = if err.info().contains("unknown anchor") {
+                " (an alias needs an anchor earlier in the same document)"
+            } else {
+                ""
+            };
             format!(
-                "cannot parse as YAML near {}:{}: {}; fix the syntax or narrow the path scope",
+                "cannot parse as YAML near {}:{}: {}{hint}; fix the syntax or narrow the path scope",
                 at.line(),
                 at.col() + 1,
                 err.info()
@@ -1177,6 +1397,7 @@ fn parse(content: &str) -> Result<Vec<Document>> {
             Event::DocumentStart(_) => {
                 tree.nodes.clear();
                 tree.root = None;
+                anchors.clear();
                 continue;
             }
             Event::DocumentEnd => {
@@ -1197,13 +1418,32 @@ fn parse(content: &str) -> Result<Vec<Document>> {
                 node.end = last_end.unwrap_or(end).max(node.start);
                 continue;
             }
-            Event::Scalar(text, ..) => Value::Scalar(text.into_owned(), Type::Plain),
-            Event::Alias(_) => Value::Alias,
-            Event::SequenceStart(..) => Value::Sequence(Vec::new()),
-            Event::MappingStart(..) => Value::Mapping(Vec::new()),
+            Event::Scalar(text, _, anchor, _) => {
+                (Value::Scalar(text.into_owned(), Type::Plain), anchor)
+            }
+            Event::Alias(anchor) => {
+                let Some(&target) = anchors.get(&anchor) else {
+                    return Err(format!(
+                        "the YAML alias near {}:{} names no anchor earlier in its document; \
+                         anchors are local to their document, so define it there or narrow the \
+                         path scope",
+                        span.start.line(),
+                        span.start.col() + 1
+                    ));
+                };
+                (Value::Alias(target), 0)
+            }
+            Event::SequenceStart(anchor, _) => (Value::Sequence(Vec::new()), anchor),
+            Event::MappingStart(anchor, _) => (Value::Mapping(Vec::new()), anchor),
             Event::StreamStart | Event::StreamEnd | Event::Nothing => continue,
         };
+        let (value, anchor) = value;
         tree.push(value, start, end, span.start.line(), span.start.col() + 1)?;
+        // Anchor ids start at 1; a container's anchor is set before its
+        // content, so an alias inside it names it (a cycle).
+        if anchor > 0 {
+            anchors.insert(anchor, tree.nodes.len() - 1);
+        }
     }
     Ok(documents)
 }

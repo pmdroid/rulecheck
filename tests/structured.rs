@@ -1,7 +1,7 @@
 //! Pins the `structured` rule kind over YAML: the cookbook recipes, match
 //! semantics for missing paths, multiple documents, flow style and quoting,
-//! the inputs that cannot be judged (malformed YAML, duplicate keys, aliases
-//! and merge keys on the path, limits), loader and schema validation, exact
+//! the inputs that cannot be judged (malformed YAML, duplicate keys, cyclic
+//! or unresolved aliases and merge keys on the path, limits), loader and schema validation, exact
 //! locations that agree between working-tree and exact-commit checks, and
 //! bounded time on large and deeply nested files.
 mod common;
@@ -378,9 +378,15 @@ fn unjudgeable_yaml_fails_closed() {
         ("bad.yml", "jobs: [\n", "cannot parse as YAML near 2:1"),
         ("tab.yml", "jobs:\n\ta: 1\n", "cannot parse as YAML near"),
         (
-            "alias.yml",
-            "shared: &s {timeout-minutes: 5}\njobs:\n  a: *s\n",
-            "reaches a YAML alias at 3:6",
+            "cycle.yml",
+            "jobs: &j\n  a: *j\n",
+            "follows the YAML alias at 2:6 into its anchored node at 1:7, which the path is \
+             already inside, so the structure is cyclic",
+        ),
+        (
+            "unknown.yml",
+            "jobs:\n  a: *s\n",
+            "found unknown anchor (an alias needs an anchor earlier in the same document)",
         ),
         (
             "merge.yml",
@@ -414,7 +420,8 @@ fn unjudgeable_yaml_fails_closed() {
         );
     }
 
-    // An alias off the path is fine: Rulecheck never expands it.
+    // An alias off the path is fine: Rulecheck reads it only when a step
+    // reaches it.
     let bytes = policy(&[rule(
         "a/timeout",
         json!([{ "key": "jobs" }, { "each": "mapping" }]),
@@ -1016,22 +1023,23 @@ branches:
     );
 }
 
-/// Aliases and merge keys reached by a filter or an assertion cannot be
-/// judged; an invalid regex fails when the policy loads, before any file.
+/// Merge keys and cyclic aliases reached by a filter or an assertion cannot
+/// be judged; an invalid regex fails when the policy loads, before any file.
+/// tests/aliases.rs pins the aliases filters and assertions follow.
 #[test]
 fn new_selectors_fail_closed() {
     let cases = [
         (
             json!([{ "key": "jobs" }, { "each": "sequence", "where": { "key": "name", "equals": "a" } }]),
             json!({ "kind": "present" }),
-            "shared: &n a\njobs:\n  - name: *n\n",
-            "reaches a YAML alias at 3:11",
+            "jobs:\n  - &n {name: *n}\n",
+            "follows the YAML alias at 2:15 into its anchored node at 2:5",
         ),
         (
             json!([{ "key": "jobs" }]),
-            json!({ "kind": "has-path", "path": [{ "key": "a" }, { "key": "b" }] }),
-            "s: &s {b: 1}\njobs:\n  a: *s\n",
-            "reaches a YAML alias at 3:6",
+            json!({ "kind": "has-path", "path": [{ "key": "a" }, { "key": "a" }, { "key": "b" }] }),
+            "jobs: &s\n  a: *s\n",
+            "follows the YAML alias at 2:6 into its anchored node at 1:7",
         ),
         (
             json!([{ "key": "jobs" }]),
@@ -1042,8 +1050,8 @@ fn new_selectors_fail_closed() {
         (
             json!([{ "key": "jobs" }]),
             json!({ "kind": "contains", "value": "main" }),
-            "s: &s main\njobs: [dev, *s]\n",
-            "reaches a YAML alias at 2:13",
+            "jobs: &s [dev, *s]\n",
+            "follows the YAML alias at 1:16 into its anchored node at 1:7",
         ),
     ];
     for (segments, assert, content, message) in cases {
