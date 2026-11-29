@@ -28,7 +28,7 @@ const COVERS = ["presence", "absence", "scoped-exception", "conditional", "colle
   "text-extraction", "path-extraction", "malformed", "existing-debt"];
 const FORMATS = ["paths", "code", "yaml", "json", "hcl", "multi-file"];
 const PROPOSALS = ["selector-text-filter", "where-contains", "extract-skips-comments", "document-local-subset",
-  "named-key-descendant", "static-hcl", "jsonc-parser", "finding-level-baseline", "relative-reference",
+  "static-hcl", "jsonc-parser", "finding-level-baseline", "relative-reference",
   "derived-expected-value", "collection-assertions"];
 const intents = matrix.intents;
 const runnable = intents.filter(({ status }) => status !== "unsupported");
