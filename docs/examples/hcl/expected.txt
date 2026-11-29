@@ -1,0 +1,168 @@
+== valid/blocks.tf
+$ mapping 1:1 keys=4
+.terraform sequence 2:1 len=1
+.terraform[0] mapping 2:1 keys=1
+.terraform[0].required_version string 3:22 ">= 1.6"
+.provider mapping 6:1 keys=1
+.provider.cloud sequence 6:1 len=1
+.provider.cloud[0] mapping 6:1 keys=1
+.provider.cloud[0].region string 7:12 "eu-west"
+.module mapping 10:1 keys=2
+.module.vpc sequence 10:1 len=1
+.module.vpc[0] mapping 10:1 keys=2
+.module.vpc[0].source string 11:13 "acme/vpc/cloud"
+.module.vpc[0].version string 12:13 "1.2.0"
+.module.dns sequence 15:1 len=1
+.module.dns[0] mapping 15:1 keys=1
+.module.dns[0].source string 16:12 "acme/dns/cloud"
+.resource mapping 19:1 keys=2
+.resource.storage_bucket mapping 19:10 keys=2
+.resource.storage_bucket.logs sequence 19:1 len=1
+.resource.storage_bucket.logs[0] mapping 19:1 keys=3
+.resource.storage_bucket.logs[0].name string 20:10 "acme-logs"
+.resource.storage_bucket.logs[0].acl string 21:10 "private"
+.resource.storage_bucket.logs[0].tags mapping 22:10 keys=2
+.resource.storage_bucket.logs[0].tags.team string 23:21 "core"
+.resource.storage_bucket.logs[0].tags["cost-center"] string 24:21 "42"
+.resource.storage_bucket.public sequence 28:1 len=1
+.resource.storage_bucket.public[0] mapping 28:1 keys=2
+.resource.storage_bucket.public[0].name string 29:10 "acme-site"
+.resource.storage_bucket.public[0].acl string 30:10 "public-read"
+.resource.queue mapping 33:10 keys=1
+.resource.queue.jobs sequence 33:1 len=1
+.resource.queue.jobs[0] mapping 33:1 keys=1
+.resource.queue.jobs[0].retention number 34:15 "7"
+== valid/comments.tf
+$ mapping 1:1 keys=1
+.resource mapping 1:1 keys=1
+.resource.storage_bucket mapping 1:10 keys=1
+.resource.storage_bucket.logs sequence 1:1 len=1
+.resource.storage_bucket.logs[0] mapping 1:1 keys=1
+.resource.storage_bucket.logs[0].acl string 7:22 "private"
+== valid/literals.tf
+$ mapping 1:1 keys=1
+.locals sequence 1:1 len=1
+.locals[0] mapping 1:1 keys=16
+.locals[0].plain string 2:16 "public-read"
+.locals[0].escaped string 3:16 "tab\there \"quoted\" é"
+.locals[0].dollar string 4:16 "cost: ${amount}"
+.locals[0].percent string 5:16 "100%{x}"
+.locals[0].integer number 6:16 "42"
+.locals[0].float number 7:16 "1.5"
+.locals[0].exponent number 8:16 "1000"
+.locals[0].negative number 9:16 "-1"
+.locals[0].yes boolean 10:16 "true"
+.locals[0].nothing null 11:16 "null"
+.locals[0].list sequence 12:16 len=5
+.locals[0].list[0] string 12:17 "a"
+.locals[0].list[1] number 12:22 "1"
+.locals[0].list[2] boolean 12:25 "false"
+.locals[0].list[3] null 12:32 "null"
+.locals[0].list[4] sequence 12:38 len=1
+.locals[0].list[4][0] string 12:39 "nested"
+.locals[0].object mapping 13:16 keys=3
+.locals[0].object.a number 13:22 "1"
+.locals[0].object.b string 13:31 "two"
+.locals[0].object.c sequence 13:42 len=1
+.locals[0].object.c[0] number 13:43 "3"
+.locals[0].empty_list sequence 14:16 len=0
+.locals[0].empty_map mapping 15:16 keys=0
+.locals[0].heredoc string 16:16 "line one\nline two\n"
+.locals[0].indented string 20:16 "kept\n  deeper\n"
+== valid/repeated.tf
+$ mapping 1:1 keys=2
+.resource mapping 2:1 keys=2
+.resource.firewall mapping 2:10 keys=1
+.resource.firewall.web sequence 2:1 len=1
+.resource.firewall.web[0] mapping 2:1 keys=2
+.resource.firewall.web[0].ingress sequence 3:3 len=2
+.resource.firewall.web[0].ingress[0] mapping 3:3 keys=1
+.resource.firewall.web[0].ingress[0].port number 4:12 "80"
+.resource.firewall.web[0].ingress[1] mapping 6:3 keys=1
+.resource.firewall.web[0].ingress[1].port number 7:12 "443"
+.resource.firewall.web[0].lifecycle sequence 9:3 len=1
+.resource.firewall.web[0].lifecycle[0] mapping 9:3 keys=1
+.resource.firewall.web[0].lifecycle[0].prevent_destroy boolean 10:23 "true"
+.resource.server mapping 14:10 keys=1
+.resource.server.app sequence 14:1 len=1
+.resource.server.app[0] mapping 14:1 keys=1
+.resource.server.app[0].provisioner mapping 15:3 keys=1
+.resource.server.app[0].provisioner["local-exec"] sequence 15:3 len=2
+.resource.server.app[0].provisioner["local-exec"][0] mapping 15:3 keys=1
+.resource.server.app[0].provisioner["local-exec"][0].command string 16:15 "echo one"
+.resource.server.app[0].provisioner["local-exec"][1] mapping 18:3 keys=1
+.resource.server.app[0].provisioner["local-exec"][1].command string 19:15 "echo two"
+.module mapping 25:1 keys=1
+.module.vpc sequence 25:1 len=2
+.module.vpc[0] mapping 25:1 keys=1
+.module.vpc[0].source string 26:12 "acme/vpc/cloud"
+.module.vpc[1] mapping 29:1 keys=2
+.module.vpc[1].source string 30:13 "acme/vpc/cloud"
+.module.vpc[1].version string 31:13 "2.0.0"
+== unsupported/expressions.tf
+$ mapping 1:1 keys=2
+.variable mapping 1:1 keys=1
+.variable.bucket_acl sequence 1:1 len=1
+.variable.bucket_acl[0] mapping 1:1 keys=2
+.variable.bucket_acl[0].type unsupported 2:13 variable or keyword
+.variable.bucket_acl[0].default string 3:13 "public-read"
+.resource mapping 6:1 keys=1
+.resource.storage_bucket mapping 6:10 keys=12
+.resource.storage_bucket.a sequence 6:1 len=1
+.resource.storage_bucket.a[0] mapping 6:1 keys=1
+.resource.storage_bucket.a[0].acl unsupported 6:39 reference
+.resource.storage_bucket.b sequence 7:1 len=1
+.resource.storage_bucket.b[0] mapping 7:1 keys=1
+.resource.storage_bucket.b[0].acl unsupported 7:39 reference
+.resource.storage_bucket.c sequence 8:1 len=1
+.resource.storage_bucket.c[0] mapping 8:1 keys=1
+.resource.storage_bucket.c[0].acl unsupported 8:39 function call
+.resource.storage_bucket.d sequence 9:1 len=1
+.resource.storage_bucket.d[0] mapping 9:1 keys=1
+.resource.storage_bucket.d[0].acl unsupported 9:39 interpolated template
+.resource.storage_bucket.e sequence 10:1 len=1
+.resource.storage_bucket.e[0] mapping 10:1 keys=1
+.resource.storage_bucket.e[0].acl unsupported 10:39 conditional
+.resource.storage_bucket.f sequence 11:1 len=1
+.resource.storage_bucket.f[0] mapping 11:1 keys=1
+.resource.storage_bucket.f[0].acl unsupported 11:39 parenthesized expression
+.resource.storage_bucket.g sequence 12:1 len=1
+.resource.storage_bucket.g[0] mapping 12:1 keys=1
+.resource.storage_bucket.g[0].acl unsupported 12:39 template directive
+.resource.storage_bucket.h sequence 13:1 len=1
+.resource.storage_bucket.h[0] mapping 13:1 keys=1
+.resource.storage_bucket.h[0].tags unsupported 13:40 for expression
+.resource.storage_bucket.i sequence 14:1 len=1
+.resource.storage_bucket.i[0] mapping 14:1 keys=1
+.resource.storage_bucket.i[0].names unsupported 14:41 reference
+.resource.storage_bucket.j sequence 15:1 len=1
+.resource.storage_bucket.j[0] mapping 15:1 keys=1
+.resource.storage_bucket.j[0].size unsupported 15:40 operation
+.resource.storage_bucket.k sequence 16:1 len=1
+.resource.storage_bucket.k[0] mapping 16:1 keys=1
+.resource.storage_bucket.k[0].tags unsupported 16:40 object with a computed key
+.resource.storage_bucket.l sequence 17:1 len=1
+.resource.storage_bucket.l[0] mapping 17:1 keys=1
+.resource.storage_bucket.l[0].dynamic mapping 18:3 keys=1
+.resource.storage_bucket.l[0].dynamic.ingress sequence 18:3 len=1
+.resource.storage_bucket.l[0].dynamic.ingress[0] mapping 18:3 keys=2
+.resource.storage_bucket.l[0].dynamic.ingress[0].for_each unsupported 19:16 reference
+.resource.storage_bucket.l[0].dynamic.ingress[0].content sequence 20:5 len=1
+.resource.storage_bucket.l[0].dynamic.ingress[0].content[0] mapping 20:5 keys=1
+.resource.storage_bucket.l[0].dynamic.ingress[0].content[0].port unsupported 21:14 reference
+== malformed/attribute-and-block.tf
+cannot be judged: "network" is both an attribute and a block type at 3:3
+== malformed/duplicate-attribute.tf
+cannot be judged: parse error at 3:3: invalid attribute; expected unique attribute key; found redefined attribute
+== malformed/duplicate-object-key.tf
+cannot be judged: parse error at 2:27: invalid object item; expected unique object key; found redefined object key
+== malformed/missing-value.tf
+cannot be judged: parse error at 2:12: invalid expression; expected `"`, `[`, `{`, `-`, `!`, `(`, `_`, `<`, letter or digit
+== malformed/one-line-block.tf
+cannot be judged: parse error at 1:32: invalid block body; expected `}`, newline or identifier
+== malformed/two-attributes-one-line.tf
+cannot be judged: parse error at 2:11: expected newline or eof
+== malformed/unclosed-block.tf
+cannot be judged: parse error at 2:29: invalid block body; expected `}`, newline or identifier
+== malformed/unclosed-string.tf
+cannot be judged: parse error at 2:3: invalid block body; expected `}`, newline or identifier

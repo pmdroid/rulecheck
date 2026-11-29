@@ -188,6 +188,8 @@ Expected behavior:
 - Comments are never part of a value. Malformed files and files over the parse limits exit 2 with their position, in the working tree and with `--commit` alike.
 - Terraform never runs, and no module, provider or variable file is fetched or read.
 
+The [PAS-2764 design](https://github.com/pmdroid/rulecheck/tree/main/docs/examples/hcl) checks these expectations against synthetic `.tf` files with a throwaway `hcl-edit` spike. Blocks map to `type`, one mapping per label, then a sequence of bodies, so a repeated block is another item. Expressions become an opaque node that exits 2 the way a YAML alias does. Both `infra/` intents would become exact. The design recommends a build scope but no change to the priority below.
+
 ### JSONC parser
 
 **Kind:** new parser. **Intent:** `packages/tsconfig-strict`.
