@@ -12,6 +12,8 @@ export default defineRule({
     { path: "packages/core/src/index.ts", content: "// π OLD_NAME OLD_NAME\n", expect: { line: 1, column: 6 } },
     { path: "services/api/index.ts", content: "// OLD_NAME\n", expect: { line: 1, column: 4 } },
     { path: "services/api/index.ts", content: "// old_name\n", expect: null },
+    // Negative controls: the same marker outside every entry in paths.
     { path: "services/web/index.ts", content: "// OLD_NAME\n", expect: null },
+    { path: "generated/core/index.ts", content: "// OLD_NAME\n", expect: null },
   ],
 });
