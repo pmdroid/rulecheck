@@ -41,6 +41,9 @@ import regexBackreference from '../../../examples/rules/regex-backreference.rule
 import regexLookahead from '../../../examples/rules/regex-lookahead.rule.ts?raw';
 import regexLookbehind from '../../../examples/rules/regex-lookbehind.rule.ts?raw';
 import message from '../../../examples/rules/message.rule.ts?raw';
+import bannedImportHelper from '../../../examples/reusable/tools/rulecheck/banned-import.mts?raw';
+import bannedImportParameters from '../../../examples/reusable/tools/rulecheck/rules.mts?raw';
+import bannedImportGenerated from '../../../examples/reusable/.rulecheck/rules/generated/web--no-legacy-http.rule.ts?raw';
 
 Rulecheck supports six matcher forms: **literal text**, **regex text**, **forbidden path**, **syntax**, **structured YAML** and cross-file **consistency**. The first three recipes show the text and path forms, the middle recipes show how to control where a rule applies and how to [keep two files in step](#keep-two-files-in-step), the [syntax recipes](#comments-in-function-bodies) select TypeScript, TSX, Rust, Go and Python syntax nodes and [count them](#count-syntax-nodes), and the [structured recipes](#a-key-every-entry-must-declare) check keys and values in YAML files. The code below comes from the same TypeScript files that CI runs. Copy a recipe into `.rulecheck/rules/` and adapt its ID, paths, and fixtures.
 
@@ -520,3 +523,52 @@ For the second it adds a package without the key and expects:
 ```text
 packages/api/package.json:1:1: [packages/private-declared] Add "private": true to the package manifest.
 ```
+
+## Reuse authoring logic across rules
+
+When several rules differ only in their parameters, such as the same banned import for different packages, write the shared logic once as a TypeScript helper and generate one ordinary rule file per parameter set. Rule files have to stay static data. The builder rejects a rule that imports a helper (`Expected the SDK marker import`) or calls one inside `defineRule` (`Unsupported value`) and exits 2. So run the helper when you author or change the rules, and commit the files it writes:
+
+```text
+tools/rulecheck/banned-import.mts   the helper, typed against @pmdroid/rulecheck
+tools/rulecheck/rules.mts           the parameter sets, one per generated rule
+tools/rulecheck/generate.mjs        writes the generated folder, or checks it with --check
+.rulecheck/rules/generated/         the generated rules, committed and reviewed like any rule
+```
+
+The helper builds a text rule from a parameter set. It escapes the module name for the regex, writes the remediation and generates four fixtures: two positive, one negative and one at a path outside the scope. Then it renders the rule as a plain literal file. It imports only types from the SDK, so it has no runtime dependency, and `tsc` checks the parameter sets and the returned rule against the SDK's `Rule` type:
+
+<Code code={bannedImportHelper} lang="ts" title="tools/rulecheck/banned-import.mts" />
+
+<Code code={bannedImportParameters} lang="ts" title="tools/rulecheck/rules.mts" />
+
+One of the two generated files:
+
+<Code code={bannedImportGenerated} lang="ts" title=".rulecheck/rules/generated/web--no-legacy-http.rule.ts" />
+
+Regenerate after changing the helper or a parameter set, and add the check to CI so a forgotten regeneration fails:
+
+```sh
+node tools/rulecheck/generate.mjs           # write .rulecheck/rules/generated/
+node tools/rulecheck/generate.mjs --check   # exit 1 if a generated file is missing, stale or unexpected
+rulecheck test --strict-fixtures
+```
+
+The generator runs `.mts` files directly, so it needs a Node.js release that strips TypeScript types, 22.18 or later. Its paths are fixed relative to its own file and never come from arguments, and it writes the files sorted by name, so the same parameters always give the same bytes. It owns the generated folder. It removes `.rule.ts` files there that no parameter set describes any more, and refuses to run if the folder holds any other entry or a symlink. Refusals exit 2 before any file changes. `--check` never writes; it lists each file that is out of date and exits 1:
+
+```text
+.rulecheck/rules/generated/api--no-old-logger.rule.ts: missing, described in tools/rulecheck/rules.mts
+.rulecheck/rules/generated/web--no-legacy-http.rule.ts: stale, differs from tools/rulecheck/rules.mts
+.rulecheck/rules/generated/old-name.rule.ts: unexpected, not described in tools/rulecheck/rules.mts
+3 generated rule files are out of date; run node tools/rulecheck/generate.mjs and commit the result
+```
+
+Rulecheck doesn't know about the generator. `rulecheck check`, `test` and `--commit` read the committed `.rule.ts` files like hand-written ones, so a checkout without `tools/rulecheck/` checks the same way, and teams that only run checks never regenerate. The builder and the fixtures still decide whether a generated rule is valid. If the helper computes a wrong fixture location, `rulecheck test` reports it.
+
+The runner copies only `.rulecheck/rules/generated/` into a fresh repository. `rulecheck list` shows `api/no-old-logger` and `web/no-legacy-http`, and `rulecheck test --strict-fixtures` passes all 8 fixtures. A clean tree, with the old modules imported only outside the scopes, passes. Then it adds the banned imports and commits them. The working tree and the exact commit both exit 1 with the same findings:
+
+```text
+packages/web/src/api.ts:2:16: [web/no-legacy-http] Import @acme/http instead of legacy-http.
+services/api/routes/users.ts:1:10: [api/no-old-logger] Import @acme/log instead of old-logger.
+```
+
+A generator can only combine what rules already express. If a convention needs matching that no rule kind supports, generating rule files won't help. Keep that check in a separate CI step, or propose it as a new rule kind or option.
