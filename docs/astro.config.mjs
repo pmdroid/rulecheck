@@ -14,6 +14,7 @@ export default defineConfig({
         { label: "Quickstart", slug: "quickstart" },
         { label: "Install from release archives", slug: "install" },
         { label: "Authoring rules", slug: "authoring" },
+        { label: "Choose a check", slug: "capabilities" },
         { label: "Rule cookbook", slug: "cookbook" },
         { label: "CLI reference", slug: "cli" },
         { label: "Baselines", slug: "baselines" },

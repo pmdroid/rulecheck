@@ -1,0 +1,13 @@
+{
+  "baselineVersion": 1,
+  "matches": "all",
+  "rules": {
+    "source/no-todo": {
+      "matcher": "sha256:114577b2de3c7dcd78fefb00b9bd5cdbc2f2a83daf75f88ed7fbfaa67b720610",
+      "paths": {
+        "src/a.ts": 2,
+        "src/b.ts": 1
+      }
+    }
+  }
+}

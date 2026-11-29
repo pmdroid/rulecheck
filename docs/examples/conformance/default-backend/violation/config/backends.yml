@@ -1,0 +1,4 @@
+backends:
+  - name: primary
+    default: false
+  - name: replica

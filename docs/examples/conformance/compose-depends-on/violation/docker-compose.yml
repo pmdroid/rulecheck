@@ -1,0 +1,11 @@
+services:
+  db:
+    image: postgres:17
+  api:
+    image: acme/api
+    depends_on: [db, cache]
+  worker:
+    image: acme/worker
+    depends_on:
+      queue:
+        condition: service_started

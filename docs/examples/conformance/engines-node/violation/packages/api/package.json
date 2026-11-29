@@ -1,0 +1,6 @@
+{
+  "name": "@acme/api",
+  "engines": {
+    "npm": ">=10"
+  }
+}
