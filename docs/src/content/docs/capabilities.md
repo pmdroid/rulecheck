@@ -104,7 +104,7 @@ Every rule runs the same four stages, even though the fields have different name
 | Field | Rule kinds | Stage | Unit it acts on | What it reads | Polarity | When it can't decide |
 | --- | --- | --- | --- | --- | --- | --- |
 | `skipIfContent` | text, syntax | scope | a whole file | the first `firstBytes` bytes, as a literal or regex | drops the file on a match | A file that can't be read is never skipped; the bytes count toward the text budget. |
-| `ignoreInside` | text | filter | one pattern match | the pinned TypeScript or Bash grammar | drops a match wholly inside a comment or string | A match in a file that doesn't parse, or in a Bash construct the grammar misreads, exits 2. |
+| `ignoreInside` | text | filter | one pattern match | the pinned grammar of its `language` | drops a match wholly inside a comment or string | A match in a file that doesn't parse, or in a construct the grammar would misread, exits 2. |
 | selector `ignore` | syntax | filter | one selected node | the node's source text, as a literal or regex | drops the node on a match | The file must already parse, or the rule exits 2. |
 | `where` | structured, YAML extracts | filter | one entry of an `each` segment | a direct child key's scalar, by `equals` or `matches` | keeps the entry on a match | An entry without the key, or with a collection there, is left out, and so are its findings. |
 | `requires` | text | assert | a whole file, after matching | the file's whole text, as a literal or regex | keeps the findings only when the text is absent | A file that isn't UTF-8 exits 2 and doesn't count as meeting it. |
@@ -147,7 +147,7 @@ Expected behavior: a sequence of mappings never matches, a scalar behaves as tod
 
 **Kind:** rule operation on consistency extracts. **Intent:** `docs/error-codes-documented`.
 
-A text extract reads every byte of the file, so a value in a comment counts. Letting an extract take `ignoreInside` with the TypeScript or Bash grammar, as text rules do, would skip comments or strings before extracting. Other uses: environment variables a script reads that must be documented, feature names a source file registers that must have a page, and SQL migration names a test lists.
+A text extract reads every byte of the file, so a value in a comment counts. Letting an extract take `ignoreInside`, with the grammars text rules use, would skip comments or strings before extracting. Other uses: environment variables a script reads that must be documented, feature names a source file registers that must have a page, and SQL migration names a test lists.
 
 Expected behavior: the same grammars and contexts as `ignoreInside`. A file the grammar can't parse, or a Bash construct the grammar reads differently, exits 2 when the extract matches in it.
 
