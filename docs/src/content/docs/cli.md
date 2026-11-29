@@ -221,6 +221,7 @@ Every limit fails closed with exit 2 and a message naming the limit:
 | Scoped text in one scan | 64 MiB by default; `--text-budget` sets 1 to 1024 MiB. Reaching it stops with partial findings. |
 | Git index or tree listing | 8 MiB |
 | Findings | 10,000 |
+| Structured YAML or JSON file | 128 levels and 200,000 nodes as written; through YAML aliases, 128 levels, 12,800,000 node reads per file and 200,000 selections per path segment ([details](../authoring/#structured-yaml-rules)) |
 | Values in one consistency scope | 10,000 distinct values and 1,000,000 extraction attempts for `same-values` and `subset`; 10,000 references for `path-exists` |
 | Baseline file | 4 MiB, and 1 to 10,000 per rule and path |
 | Builder run, and evaluator run under the installed command | 120 s each |

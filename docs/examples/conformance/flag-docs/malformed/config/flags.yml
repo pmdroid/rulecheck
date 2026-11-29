@@ -1,4 +1,5 @@
 defaults: &defaults
   beta-search:
     default: false
-flags: *defaults
+flags:
+  <<: *defaults

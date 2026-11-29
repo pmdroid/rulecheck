@@ -2,8 +2,8 @@
 //! direct key selects what `key` selects, deeper keys and keys in sequences
 //! are found too, unrelated keys and values are not, every match comes once
 //! and in source order (including a match inside a match), no match behaves
-//! as for a fixed path, and aliases, merge keys and the parse limits fail
-//! closed in the working tree and at an exact commit alike.
+//! as for a fixed path, and cyclic aliases, merge keys and the parse limits
+//! fail closed in the working tree and at an exact commit alike.
 mod common;
 
 use serde_json::{Value, json};
@@ -373,11 +373,12 @@ fn no_match_behaves_like_a_missing_fixed_path() {
     );
 }
 
-/// Aliases and merge keys anywhere in the searched nodes could hide a match,
-/// so they cannot be judged; outside the searched nodes they are fine. JSON
-/// `<<` is an ordinary key.
+/// A merge key anywhere in the searched nodes could hide a match, and a
+/// cyclic alias makes the searched structure endless, so neither can be
+/// judged; outside the searched nodes they are fine. JSON `<<` is an
+/// ordinary key. tests/aliases.rs pins the aliases the walk follows.
 #[test]
-fn aliases_and_merge_keys_in_the_walk_fail_closed() {
+fn merge_keys_and_cycles_in_the_walk_fail_closed() {
     let rule_under = |id: &str, path: Value| {
         let mut rule = rule(id, "yaml", path, json!({ "kind": "absent" }));
         rule["paths"] = json!([format!("{}.yml", id.replace('/', "-"))]);
@@ -385,9 +386,9 @@ fn aliases_and_merge_keys_in_the_walk_fail_closed() {
     };
     let cases = [
         (
-            "a/alias",
-            "defaults: &d {x: 1}\nspec:\n  other: *d\n",
-            "reaches a YAML alias at 3:10",
+            "a/cycle",
+            "defaults: &d {x: 1, again: *d}\nspec:\n  other: *d\n",
+            "follows the YAML alias at 1:28 into its anchored node at 1:11",
         ),
         (
             "a/merge",
@@ -396,8 +397,8 @@ fn aliases_and_merge_keys_in_the_walk_fail_closed() {
         ),
         (
             "a/key",
-            "defaults: &d k\nspec:\n  *d : 1\n",
-            "reaches a YAML alias at 3:3",
+            "defaults: &d {k: *d}\nspec:\n  *d : 1\n",
+            "follows the YAML alias at 1:18 into its anchored node at 1:11",
         ),
     ];
     for (id, content, message) in cases {
