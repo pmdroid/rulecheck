@@ -53,9 +53,10 @@
 //!   decoding escapes), nests deeper or holds more nodes than the limits
 //!   cannot be judged. So can a path, filter or assertion that looks up keys
 //!   in a mapping with a YAML `<<` merge key, because Rulecheck does not
-//!   expand merge keys, and one that follows an alias back into a node
-//!   already on its logical path (a cycle), nests deeper than `MAX_DEPTH`
-//!   through aliases, or reads more than `MAX_READS` nodes in the file.
+//!   expand merge keys, and one that follows an alias written inside the
+//!   node its anchor names (a cycle: only such an alias can lead a logical
+//!   path back to a node it passed), nests deeper than `MAX_DEPTH` through
+//!   aliases, or reads more than `MAX_READS` nodes in the file.
 use crate::dialect;
 use crate::policy::{Result, Span};
 use regex::Regex;
@@ -589,10 +590,10 @@ struct Document {
     root: usize,
 }
 
-/// An alias that a selection followed, and the aliases followed before it:
-/// the logical path from the document root runs down the authored tree to
-/// the first alias, jumps to its anchored node, runs down from there to the
-/// next alias, and so on.
+/// The latest alias a selection followed. The logical path from the
+/// document root runs down the authored tree to the first alias, continues
+/// from its anchored node down to the next alias, and so on; the latest
+/// alias fixes the logical depth of every node below its anchored node.
 struct Frame {
     /// The alias node.
     site: usize,
@@ -600,16 +601,15 @@ struct Frame {
     target: usize,
     /// The logical depth of the alias, which the anchored node takes.
     depth: usize,
-    parent: Trail,
 }
 
-/// The aliases a selection followed, the latest first; `None` for a node
-/// reached without any.
+/// The latest alias a selection followed; `None` for a node reached
+/// without any.
 type Trail = Option<Rc<Frame>>;
 
 /// A selected node and where a finding about it points: the key that
 /// selected it, or the node itself. `node` is never an alias: steps follow
-/// aliases to the authored node, and `trail` records how.
+/// aliases to the authored node, and `trail` records the latest one.
 #[derive(Clone)]
 struct Selected {
     node: usize,
@@ -661,9 +661,9 @@ impl<'a> Walk<'a> {
 
     /// The node in the child slot `index` on the logical path `trail`: the
     /// node itself, or for an alias the anchored node, with the alias added
-    /// to the trail. Following an alias into a node that is already on the
-    /// logical path is a cycle, and a node deeper than `MAX_DEPTH` on its
-    /// logical path cannot be judged.
+    /// to the trail. Following an alias inside the node it names is a cycle,
+    /// and a node deeper than `MAX_DEPTH` on its logical path cannot be
+    /// judged.
     fn enter(&self, index: usize, trail: &Trail) -> Result<(usize, Trail)> {
         let nodes = self.nodes;
         let depth = match trail {
@@ -684,23 +684,19 @@ impl<'a> Walk<'a> {
         let Value::Alias(target) = nodes[index].value else {
             return Ok((index, trail.clone()));
         };
-        // Each authored run of the logical path goes from its top (the
-        // root, or an anchored node it jumped to) down to its bottom (the
-        // next alias), so the target is on the path when a run passes it.
-        let (mut bottom, mut frame) = (index, trail.as_deref());
-        loop {
-            let top = frame.map_or(self.root, |frame| frame.target);
-            if self.holds(top, target) && self.holds(target, bottom) {
-                let (alias, anchor) = (&nodes[index], &nodes[target]);
-                return Err(format!(
-                    "the structure path follows the YAML alias at {}:{} into its anchored node \
-                     at {}:{}, which the path is already inside, so the structure is cyclic; \
-                     break the cycle or narrow the path scope",
-                    alias.line, alias.column, anchor.line, anchor.column
-                ));
-            }
-            let Some(next) = frame else { break };
-            (bottom, frame) = (next.site, next.parent.as_deref());
+        // A logical path can only come back to a node it has passed by
+        // following an alias written inside the node its anchor names: every
+        // other alias names a node that ended before the alias, so each jump
+        // lands on a node that ends earlier than the last. Such an alias
+        // makes the node contain itself, so following it is the cycle.
+        if self.holds(target, index) {
+            let (alias, anchor) = (&nodes[index], &nodes[target]);
+            return Err(format!(
+                "the structure path follows the YAML alias at {}:{} into its anchored node at \
+                 {}:{}, which contains the alias, so the structure is cyclic; break the cycle \
+                 or narrow the path scope",
+                alias.line, alias.column, anchor.line, anchor.column
+            ));
         }
         Ok((
             target,
@@ -708,7 +704,6 @@ impl<'a> Walk<'a> {
                 site: index,
                 target,
                 depth,
-                parent: trail.clone(),
             })),
         ))
     }
@@ -1052,8 +1047,8 @@ fn descend(walk: &mut Walk, starts: &[Selected], key: &str) -> Result<Vec<Select
         }
     }
     // Source order of the selecting keys. A match reached again through the
-    // same followed aliases, from a start inside another, is the same
-    // logical selection; a match reached through other aliases is not.
+    // same followed alias, from a start inside another, is the same logical
+    // selection; a match reached through another alias is not.
     found.sort_by_key(|selected| selected.at);
     let mut unique = HashSet::new();
     found.retain(|selected| {

@@ -380,8 +380,8 @@ fn unjudgeable_yaml_fails_closed() {
         (
             "cycle.yml",
             "jobs: &j\n  a: *j\n",
-            "follows the YAML alias at 2:6 into its anchored node at 1:7, which the path is \
-             already inside, so the structure is cyclic",
+            "follows the YAML alias at 2:6 into its anchored node at 1:7, which contains the \
+             alias, so the structure is cyclic",
         ),
         (
             "unknown.yml",
