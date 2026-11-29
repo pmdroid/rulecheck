@@ -380,7 +380,7 @@
           "overlays": ["pass", "malformed"],
           "intended": "incomplete",
           "stderr": [
-            "rulecheck: [docs/flags-documented] config/flags.yml: scope \"flags\": the structure path reaches a YAML alias at 4:8; Rulecheck does not expand aliases, so write the value out or narrow the path scope"
+            "rulecheck: [docs/flags-documented] config/flags.yml: scope \"flags\": the structure path reaches a mapping with a << merge key at 5:3; Rulecheck does not expand merge keys, so write the keys out or narrow the path scope"
           ]
         }
       ]
