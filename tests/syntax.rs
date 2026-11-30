@@ -509,9 +509,8 @@ fn parser_and_grammar_versions_are_pinned() {
     let lock = include_str!("../Cargo.lock");
     for (name, version) in [
         ("tree-sitter", "0.27.2"),
-        ("tree-sitter-typescript", "0.23.2"),
+        ("tree-sitter-language", "0.1.9"),
         ("tree-sitter-rust", "0.24.2"),
-        ("tree-sitter-go", "0.25.0"),
         ("tree-sitter-python", "0.25.0"),
     ] {
         assert!(
@@ -879,4 +878,26 @@ fn deeply_nested_files_are_judged_in_bounded_time() {
         error.contains("src/deep.go") && error.contains("exceeds 1048576 bytes"),
         "{error}"
     );
+}
+
+#[test]
+fn go_126_new_expression_does_not_hide_findings() {
+    let (repo, policy) = repo_with(&[("syntax-go.rule.ts", GO)]);
+    let root = repo.path();
+    let path = "a.go";
+    std::fs::write(
+        root.join(path),
+        "package demo\nfunc f() *int64 {\n  // retained\n  return new(int64(5))\n}\n",
+    )
+    .unwrap();
+    let stage = Command::new("git")
+        .current_dir(root)
+        .args(["add", path])
+        .status()
+        .unwrap();
+    assert!(stage.success());
+    let result = cli(&["check", "--format", "json"], &policy, root);
+    assert_eq!(result.status.code(), Some(1), "{result:?}");
+    let out: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(out["findings"][0]["line"], 3);
 }

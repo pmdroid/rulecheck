@@ -402,6 +402,11 @@
                 "kind": { "const": "equals-key-template" },
                 "keyPattern": { "type": "string", "minLength": 1, "maxLength": 1024 },
                 "valueTemplate": { "type": "string", "minLength": 1, "maxLength": 512 },
+                "requireMatch": { "type": "boolean" },
+                "valuePath": {
+                  "type": "array", "minItems": 1, "maxItems": 16,
+                  "items": { "$ref": "#/$defs/structureRelativeSegment" }
+                },
                 "message": { "type": "string", "minLength": 1, "maxLength": 512 }
               }
             },

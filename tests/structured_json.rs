@@ -1067,3 +1067,63 @@ fn malformed_files_preserve_independent_findings_without_using_baselines() {
         rendered.stdout
     );
 }
+
+#[test]
+fn key_template_compares_nested_values_and_cannot_silently_skip_when_required() {
+    let repo = repo();
+    let root = repo.path();
+    let source = r#"
+import { defineRule } from "@pmdroid/rulecheck";
+export default defineRule({
+  id: "pkg/export-types", kind: "structured", paths: ["**/*.json"],
+  structure: {
+    format: "json", path: [{ key: "exports" }, { each: "mapping" }],
+    assert: { kind: "equals-key-template", keyPattern: "^\\./(?P<name>[a-z]+)$",
+      valueTemplate: "./dist/{name}/index.d.ts", valuePath: [{key: "types"}], requireMatch: true }
+  },
+  remediation: "Use the matching export's types.",
+  fixtures: [{ path: "a.json", content: '{"exports":{"./search":{"types":"./dist/search/index.d.ts"}}}', expect: null }],
+});
+"#;
+    let compiled = built(root, &[("nested.rule.ts", source)]);
+    let schema: Value = serde_json::from_str(include_str!("../schema/policy-v1.json")).unwrap();
+    let value: Value = serde_json::from_slice(&compiled).unwrap();
+    assert!(common::violations(&schema, &value).is_empty());
+    assert!(run(cli(&["test"], &compiled, root), 0).contains("1 fixtures passed"));
+    write(root, "a.json", "{}");
+    git(root, &["add", "a.json"]);
+    for (contents, code, marker) in [
+        (
+            r#"{"exports":{"./search":{"types":"./dist/search/index.d.ts"}}}"#,
+            0,
+            "",
+        ),
+        (
+            r#"{"exports":{"./search":{"types":"./dist/other/index.d.ts"}}}"#,
+            1,
+            "\"./dist/other/index.d.ts\"",
+        ),
+        (r#"{"exports":{"./search":{"types":null}}}"#, 1, "null"),
+        (
+            r#"{"exports":{"./search":{"default":"./dist/search/index.js"}}}"#,
+            1,
+            r#"{"default":"./dist/search/index.js"}"#,
+        ),
+        (
+            r#"{"exports":{"package":{"types":"./index.d.ts"}}}"#,
+            1,
+            r#"{"types":"./index.d.ts"}"#,
+        ),
+    ] {
+        write(root, "a.json", contents);
+        let out = run(cli(&["check", "--format", "json"], &compiled, root), code);
+        let violations = findings(&out);
+        assert_eq!(violations.len(), code as usize, "{out}");
+        if let Some((_, _, _, _, start, end)) = violations.first() {
+            assert_eq!(&contents[*start as usize..*end as usize], marker);
+        }
+        if contents.contains("package") {
+            assert!(out.contains("No selected key matched keyPattern."));
+        }
+    }
+}

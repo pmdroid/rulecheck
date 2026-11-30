@@ -96,7 +96,7 @@ export default defineRule({
 });
 ```
 
-The filter applies to each match, not to the file. A skipped match never hides a later one, in the default first-match check, with `--all-matches` and in fixtures. `language` is `"typescript"`, `"bash"`, `"go"` or `"python"`. With `"typescript"`, `.ts`, `.mts` and `.cts` files parse with the TypeScript grammar and `.tsx` files with the TSX grammar. With `"bash"`, `.sh` and `.bash` files parse with the pinned Bash grammar; see [Shell scripts](#shell-scripts) below. With `"go"`, `.go` files parse with tree-sitter-go 0.25.0, and with `"python"`, `.py` and `.pyi` files parse with tree-sitter-python 0.25.0, the same grammars as syntax rules; see [Go and Python](#go-and-python) below. `contexts` lists `"comment"`, `"string"` or both, each once. A string context is a quoted string or the literal text of a template string, not a `${...}` substitution. With `requires`, only the `pattern` matches are filtered.
+The filter applies to each match, not to the file. A skipped match never hides a later one, in the default first-match check, with `--all-matches` and in fixtures. `language` is `"typescript"`, `"bash"`, `"go"` or `"python"`. With `"typescript"`, `.ts`, `.mts` and `.cts` files parse with the TypeScript grammar and `.tsx` files with the TSX grammar. With `"bash"`, `.sh` and `.bash` files parse with the pinned Bash grammar; see [Shell scripts](#shell-scripts) below. With `"go"`, `.go` files parse with the pinned Go grammar, and with `"python"`, `.py` and `.pyi` files parse with tree-sitter-python 0.25.0, the same grammars as syntax rules; see [Go and Python](#go-and-python) below. `contexts` lists `"comment"`, `"string"` or both, each once. A string context is a quoted string or the literal text of a template string, not a `${...}` substitution. With `requires`, only the `pattern` matches are filtered.
 
 The file is parsed only when the pattern matches in it. If it can't be classified, because it doesn't parse or the grammar doesn't cover its extension, `check` exits 2 and `test` reports the fixture as one that cannot be judged. Rulecheck never guesses whether such a match counts. Narrow `paths` to the files the grammar covers. Only text rules take `ignoreInside`. The builder rejects it on syntax and forbidden-path rules, and the baseline `matcher` digest includes it. Rulecheck releases from before `ignoreInside` reject a policy that uses it as an unknown field (exit 2), so update every evaluator that checks the repository, including the trusted base tools in CI, before you use it. The [cookbook recipe](../cookbook/#skip-matches-in-comments-and-strings) runs it.
 
@@ -336,7 +336,7 @@ selector: {
 - `ignore` is optional. It drops a node whose source text contains a `literal` or matches a Rust `regex` (1 to 16 filters, each 1 to 4096 bytes). A dropped node doesn't hide a later one, so the next selected node is reported.
 - `matches` is optional, and its only value is `"all"`. It opts the rule in to counting: `check --all-matches`, [baselines](../baselines/) and `expectAll` fixtures see every selected node. Without it, the rule can't be counted. See [counting syntax nodes](#counting-syntax-nodes).
 
-Node kinds and fields are the grammar's own names, and the evaluator checks them against the language's grammars when it loads the policy: both TypeScript and TSX for `"typescript"`, and the one grammar for `"rust"`, `"go"` or `"python"`. An unknown name, one that only TSX has, such as `jsx_element`, or one from the other language, such as `comment` in a Rust rule, exits 2 and names the rule. Rulecheck pins tree-sitter 0.27.2, tree-sitter-typescript 0.23.2, tree-sitter-rust 0.24.2, tree-sitter-go 0.25.0 and tree-sitter-python 0.25.0 exactly, because a grammar update can change which nodes a selector picks. A file in scope that doesn't parse without errors can't be judged: `check` exits 2 and names the file and position, and `test` reports that fixture as one that cannot be judged and exits 1. Files are read up to 1 MiB, and matching walks the tree once, so deep nesting doesn't make a check slow. Without `matches: "all"`, syntax rules report the first selected node only, and `check --all-matches` refuses them.
+Node kinds and fields are the grammar's own names, and the evaluator checks them against the language's grammars when it loads the policy: both TypeScript and TSX for `"typescript"`, and the one grammar for `"rust"`, `"go"` or `"python"`. An unknown name, one that only TSX has, such as `jsx_element`, or one from the other language, such as `comment` in a Rust rule, exits 2 and names the rule. Rulecheck pins its parser and language grammars exactly, because a grammar update can change which nodes a selector picks. A file in scope that doesn't parse without errors can't be judged: `check` exits 2 and names the file and position, and `test` reports that fixture as one that cannot be judged and exits 1. Files are read up to 1 MiB, and matching walks the tree once, so deep nesting doesn't make a check slow. Without `matches: "all"`, syntax rules report the first selected node only, and `check --all-matches` refuses them.
 
 ### Counting syntax nodes
 
@@ -579,7 +579,13 @@ fail at their value spans. Unknown capture names are invalid, and a required
 capture not participating in a match is an error, not an empty comparison
 value. Use `{{` or `}}` for literal braces. Captures and templates are data,
 never regular expressions or code to execute. This assertion checks selected
-entries; use a separate presence check if the mapping itself must exist.
+entries. To compare a nested value while keeping the outer key as the capture
+source, leave the final `each: "mapping"` in `structure.path` and put the
+remaining key/index steps in `assert.valuePath`, for example
+`valuePath: [{ key: "types" }]`. A missing value is reported at its parent
+entry. To require at least one selected key to match `keyPattern` per scoped
+file, set `requireMatch: true`. Otherwise no matching keys is a pass, useful
+when a file legitimately has no qualifying entries.
 
 ### Static HCL
 
@@ -593,8 +599,9 @@ nested blocks.
 
 String, boolean and null assertions are typed; numeric comparisons are not
 supported. Literal arrays and static strings (including literal heredocs)
-can be inspected. Function calls, references, object expressions, and
-interpolated templates remain opaque. A direct presence check may see that
+can be inspected. Object literals with identifier or static string keys are
+mappings; duplicate decoded keys are rejected. Computed keys make the object
+opaque. Function calls, references, and interpolated templates remain opaque. A direct presence check may see that
 an opaque value exists. A rule that needs to read or traverse that value
 cannot judge the file, but one that does not select or traverse it still
 works. Duplicate attributes and ambiguous block/attribute shapes are
