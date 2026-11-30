@@ -32,7 +32,7 @@ const HELP = `\
 rulecheck: deterministic repository checks
 
   rulecheck check [--root DIR] [--commit SHA | --untracked] [--id-prefix PREFIX] [--all-matches]
-                  [--text-budget MIB] [--baseline FILE [--strict-baseline]] [--format human|json]
+                  [--text-budget MIB] [--baseline FILE [--strict-baseline]] [--changed-since SHA] [--format human|json]
                      Build policy from .rulecheck/rules/**/*.rule.ts and scan the checkout
   rulecheck baseline [--root DIR] [--commit SHA | --untracked] [--id-prefix PREFIX]
                   [--text-budget MIB] [--baseline FILE [--write]]
@@ -88,7 +88,7 @@ function parse(command, args) {
   const options = new Map();
   const allowed = command === "validate" ? ["--root", "--commit"] : ["--root", "--commit", "--id-prefix"];
   if (command === "check") {
-    allowed.push("--format", "--untracked", "--all-matches", "--text-budget", "--baseline", "--strict-baseline");
+    allowed.push("--format", "--untracked", "--all-matches", "--text-budget", "--baseline", "--strict-baseline", "--changed-since");
   }
   if (command === "list") allowed.push("--format");
   if (command === "baseline") allowed.push("--untracked", "--text-budget", "--baseline", "--write");
@@ -102,6 +102,12 @@ function parse(command, args) {
     options.set(flag, value);
   }
   if (options.has("--untracked") && options.has("--commit")) throw new UsageError(UNTRACKED_COMMIT);
+  if (options.has("--changed-since")) {
+    if (!FULL_SHA.test(options.get("--changed-since"))) throw new UsageError("--changed-since requires a full base commit SHA");
+    if (!options.has("--commit") || options.has("--baseline")) {
+      throw new UsageError("--changed-since requires --commit and cannot be combined with --baseline");
+    }
+  }
   if (options.has("--strict-baseline") && !options.has("--baseline")) {
     throw new UsageError("--strict-baseline requires --baseline FILE");
   }
@@ -194,8 +200,9 @@ function errorResult(env, builder, options, messages) {
     source: {
       commit,
       mode: commit ? "commit" : "working-tree",
+      ...(options.has("--changed-since") ? { changedSince: options.get("--changed-since") } : {}),
       ...(options.has("--untracked") ? { untracked: true } : {}),
-      ...(options.has("--all-matches") || options.has("--baseline") ? { matches: "all" } : {}),
+      ...(options.has("--all-matches") || options.has("--baseline") || options.has("--changed-since") ? { matches: "all" } : {}),
       ...(options.has("--text-budget") ? { textBudgetMiB: Number(options.get("--text-budget")) } : {}),
       ...(options.has("--baseline") ? { baselineSha256: null } : {}),
       ...(options.has("--strict-baseline") ? { strictBaseline: true } : {}),
@@ -266,6 +273,7 @@ function main(argv) {
   if (options.has("--untracked")) evaluate.push("--untracked");
   if (options.has("--all-matches")) evaluate.push("--all-matches");
   if (options.has("--text-budget")) evaluate.push("--text-budget", options.get("--text-budget"));
+  if (options.has("--changed-since")) evaluate.push("--changed-since", options.get("--changed-since"));
   if (options.has("--baseline")) evaluate.push("--baseline", options.get("--baseline"));
   for (const flag of ["--strict-baseline", "--write", "--strict-fixtures"]) {
     if (options.has(flag)) evaluate.push(flag);

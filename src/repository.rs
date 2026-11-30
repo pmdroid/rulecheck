@@ -403,7 +403,7 @@ fn scan<'a, 'p>(
     })
 }
 
-fn git_output(root: &Path, args: &[&str], limit: usize) -> Result<Vec<u8>> {
+pub(crate) fn git_output(root: &Path, args: &[&str], limit: usize) -> Result<Vec<u8>> {
     let mut child = Command::new("git")
         .arg("--no-replace-objects")
         .arg("-C")
