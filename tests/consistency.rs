@@ -407,18 +407,22 @@ fn a_scope_over_its_value_limit_cannot_be_judged() {
     let over = values(10_001);
     write(repo.path(), "docs/flags.md", &docs(&over));
     let (_, stderr, _) = both_modes(repo.path(), &policy(flags()), 2);
-    assert_eq!(
-        stderr,
-        "rulecheck: [docs/flags-match-config] scope \"documented\" extracted more than 10000 \
+    assert!(
+        stderr.starts_with(
+            "rulecheck: [docs/flags-match-config] scope \"documented\" extracted more than 10000 \
 distinct values; narrow its paths or tighten the extract regex\n"
+        ),
+        "{stderr}"
     );
     write(repo.path(), "docs/flags.md", &docs(&limit));
     write(repo.path(), "config/flags.json", &config(&over));
     let (_, stderr, _) = both_modes(repo.path(), &policy(flags()), 2);
-    assert_eq!(
-        stderr,
-        "rulecheck: [docs/flags-match-config] scope \"configured\" extracted more than 10000 \
+    assert!(
+        stderr.starts_with(
+            "rulecheck: [docs/flags-match-config] scope \"configured\" extracted more than 10000 \
 distinct values; narrow its paths or tighten the extract regex\n"
+        ),
+        "{stderr}"
     );
 
     write(repo.path(), "config/flags.json", &config(&limit));
@@ -560,11 +564,13 @@ fn repeated_extraction_attempts_exhaust_the_work_budget() {
     let (stdout, stderr, findings) = both_modes(repo.path(), &policy(tags("same-values")), 2);
     assert_eq!(stdout, "");
     assert_eq!(findings, json!([]));
-    assert_eq!(
-        stderr,
-        "rulecheck: [notes/tags-declared] scope \"used\" made more than 1000000 extraction \
+    assert!(
+        stderr.starts_with(
+            "rulecheck: [notes/tags-declared] scope \"used\" made more than 1000000 extraction \
 attempts, repeated values included, which is its work budget; narrow its paths or tighten the \
 extract regex\n"
+        ),
+        "{stderr}"
     );
 }
 

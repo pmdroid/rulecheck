@@ -275,10 +275,32 @@
             }
           }
         },
+        "condition": {
+          "type": "object",
+          "required": ["when", "require", "stopAt"],
+          "additionalProperties": false,
+          "properties": {
+            "when": { "$ref": "#/$defs/nodeFieldTest" },
+            "require": { "$ref": "#/$defs/nodeFieldTest" },
+            "stopAt": { "type": "array", "maxItems": 15, "items": { "type": "string", "minLength": 1, "maxLength": 128 } },
+            "captureField": { "type": "string", "minLength": 1, "maxLength": 128 },
+            "message": { "type": "string", "minLength": 1, "maxLength": 512 }
+          }
+        },
         "matches": {
           "description": "all opts the rule in to counting: check --all-matches, baselines and expectAll fixtures see every selected node once, and distinct nodes with the same byte range count once. Nested nodes that start at the same place are separate findings at one location. Omit it to keep one finding per file; such a rule cannot be counted or recorded in a baseline.",
           "enum": ["all"]
         }
+      }
+    },
+    "nodeFieldTest": {
+      "type": "object",
+      "required": ["node", "field", "equals"],
+      "additionalProperties": false,
+      "properties": {
+        "node": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "field": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "equals": { "type": "string", "minLength": 1, "maxLength": 4096 }
       }
     },
     "structure": {
@@ -295,7 +317,7 @@
           "properties": {
             "format": { "const": "yaml" },
             "path": { "items": { "properties": { "where": { "properties": { "equals": { "type": "string" } } } } } },
-            "assert": { "properties": { "value": { "type": "string" } } }
+            "assert": { "properties": { "value": { "type": "string" }, "kind": { "not": { "const": "equals-key-template" } } } }
           }
         }
       ],
@@ -311,7 +333,7 @@
           "required": ["kind"],
           "properties": {
             "kind": {
-              "enum": ["present", "absent", "equals", "not-equals", "has-key", "has-path", "matches", "not-matches", "exact-keys", "contains"]
+              "enum": ["present", "absent", "equals", "not-equals", "has-key", "has-path", "matches", "not-matches", "exact-keys", "contains", "equals-key-template"]
             }
           },
           "oneOf": [
@@ -356,6 +378,17 @@
               "properties": {
                 "kind": { "enum": ["matches", "not-matches"] },
                 "pattern": { "type": "string", "minLength": 1, "maxLength": 1024 }
+              }
+            },
+            {
+              "description": "Compare a selected JSON value to an exact string built from named captures in its selecting key.",
+              "required": ["keyPattern", "valueTemplate"],
+              "additionalProperties": false,
+              "properties": {
+                "kind": { "const": "equals-key-template" },
+                "keyPattern": { "type": "string", "minLength": 1, "maxLength": 1024 },
+                "valueTemplate": { "type": "string", "minLength": 1, "maxLength": 512 },
+                "message": { "type": "string", "minLength": 1, "maxLength": 512 }
               }
             },
             {

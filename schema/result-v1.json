@@ -84,17 +84,31 @@
       }
     },
     "partial": {
-      "description": "Present only when the scan stopped at the text budget. The outcome is then error with exit code 2. findings holds the deterministic findings from the files before stoppedAt and is not a complete result: never treat a rule as passing or update a baseline from it. Rules in unevaluatedRuleIds also have a diagnostic; the other selected rules were evaluated on every file in scope.",
-      "type": "object",
-      "required": ["reason", "textBudgetBytes", "textBytesEvaluated", "stoppedAt", "unevaluatedRuleIds"],
-      "additionalProperties": false,
-      "properties": {
-        "reason": { "const": "text-budget" },
-        "textBudgetBytes": { "type": "integer", "minimum": 1048576, "maximum": 1073741824 },
-        "textBytesEvaluated": { "type": "integer", "minimum": 0 },
-        "stoppedAt": { "type": "string", "minLength": 1 },
-        "unevaluatedRuleIds": { "type": "array", "minItems": 1, "items": { "type": "string" } }
-      }
+      "description": "An incomplete scan with exit code 2. Findings are verified individually, but the scan is not a passing result and cannot update a baseline.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["reason", "textBudgetBytes", "textBytesEvaluated", "stoppedAt", "unevaluatedRuleIds"],
+          "additionalProperties": false,
+          "properties": {
+            "reason": { "const": "text-budget" },
+            "textBudgetBytes": { "type": "integer", "minimum": 1048576, "maximum": 1073741824 },
+            "textBytesEvaluated": { "type": "integer", "minimum": 0 },
+            "stoppedAt": { "type": "string", "minLength": 1 },
+            "unevaluatedRuleIds": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+            "evaluationErrorRuleIds": { "type": "array", "minItems": 1, "items": { "type": "string" } }
+          }
+        },
+        {
+          "type": "object",
+          "required": ["reason", "unevaluatedRuleIds"],
+          "additionalProperties": false,
+          "properties": {
+            "reason": { "const": "evaluation-error" },
+            "unevaluatedRuleIds": { "type": "array", "minItems": 1, "items": { "type": "string" } }
+          }
+        }
+      ]
     },
     "finding": {
       "type": "object",

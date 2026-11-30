@@ -526,3 +526,57 @@ Rule files import `defineRule` from `@pmdroid/rulecheck` and export one `defineR
 To reuse authoring logic across rules, such as one check applied to several packages, don't import a helper from a rule file: the builder rejects it. Generate plain rule files from a TypeScript helper when you author them, and commit the output. The cookbook recipe [Reuse authoring logic across rules](../cookbook/#reuse-authoring-logic-across-rules) shows the layout, the generator and a `--check` mode for CI.
 
 To retire a rule, remove the rule source in a reviewed change and document what replaced it or why it no longer applies. The shadow workflow still checks the candidate against base policy, even when proposed policy removes a rule. Retire an obsolete rule separately rather than weakening it to get another change through.
+
+### Node-scoped requirements and captured values
+
+Use a syntax selector's optional `condition` when the requirement belongs to a
+node, not to the whole file. Both tests look for a descendant of the given
+named kind whose named field's source text exactly equals the test value.
+This example reports a function declaration that calls `start()` but has no
+`finish()` call in its own scope:
+
+```ts
+selector: {
+  language: "typescript",
+  node: "function_declaration",
+  condition: {
+    when: { node: "call_expression", field: "function", equals: "start" },
+    require: { node: "call_expression", field: "function", equals: "finish" },
+    stopAt: ["arrow_function", "function_expression", "method_definition",
+      "generator_function_declaration", "generator_function"],
+    captureField: "name",
+    message: "Handler {node} calls start without finish.",
+  },
+}
+```
+
+Nested nodes of the selected kind are always boundaries. List any other
+boundaries in `stopAt`. Comments and strings cannot satisfy a call test.
+`captureField` makes the selected node's field text available as `{node}`.
+The finding points to the selected node; as with other syntax rules, add
+`matches: "all"` to count all findings. A scan exceeding the node-visit
+limit cannot be judged.
+
+To compare each JSON mapping entry to a value derived from its own key, use
+`equals-key-template`:
+
+```ts
+structure: {
+  format: "json",
+  path: [{ key: "exports" }, { each: "mapping" }],
+  assert: {
+    kind: "equals-key-template",
+    keyPattern: "^\\./(?P<name>[a-z]+)$",
+    valueTemplate: "./dist/{name}.js",
+    message: "Export {name} points to the wrong file.",
+  },
+}
+```
+
+Only keys matching the Rust regex are judged. The value must be a JSON string
+that exactly equals the expanded template; swapped values and non-strings
+fail at their value spans. Unknown capture names are invalid, and a required
+capture not participating in a match is an error, not an empty comparison
+value. Use `{{` or `}}` for literal braces. Captures and templates are data,
+never regular expressions or code to execute. This assertion checks selected
+entries; use a separate presence check if the mapping itself must exist.

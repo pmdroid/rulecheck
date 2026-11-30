@@ -3,6 +3,7 @@ mod changed;
 mod consistency;
 mod dialect;
 mod message;
+mod operators;
 mod policy;
 mod repository;
 mod structured;
@@ -360,6 +361,13 @@ fn cannot_judge(report: &Report) -> Vec<String> {
     if let Some(partial) = &report.partial {
         reasons.push(budget_message(partial));
     }
+    if report.evaluation.count != 0 {
+        reasons.push(format!(
+            "scan incomplete: {} rule evaluation error(s); showing the first {}; findings are partial",
+            report.evaluation.count,
+            report.evaluation.diagnostics.len(),
+        ));
+    }
     reasons
 }
 
@@ -436,13 +444,11 @@ fn check(options: &Options) -> Result<u8> {
                 all_matches_supported(selected)?;
             }
             let mut report = scan(options, selected, matches)?;
-            if let (Some(base), Some(head)) = (options.changed_since.as_deref(), commit)
-                && cannot_judge(&report).is_empty()
-            {
+            if let (Some(base), Some(head)) = (options.changed_since.as_deref(), commit) {
                 changed::retain(&options.root, base, head, &mut report.findings)?;
             }
             let comparison = match (&baseline, &report.partial) {
-                (Some(baseline), None) => Some(baseline::compare(
+                (Some(baseline), None) if report.evaluation.count == 0 => Some(baseline::compare(
                     baseline,
                     rules.as_deref().unwrap_or_default(),
                     selected,
@@ -486,6 +492,18 @@ fn check(options: &Options) -> Result<u8> {
 
     if options.format == Format::Human {
         let (report, comparison) = judged?;
+        // Preserve the historical first error when there is no partial output
+        // to explain and no other diagnostic to summarize.
+        if report.findings.is_empty()
+            && report.partial.is_none()
+            && report.empty_scopes.is_empty()
+            && report.empty_consistency.is_empty()
+            && report.missing_anchors.is_empty()
+            && report.evaluation.count != 0
+        {
+            let (id, message) = &report.evaluation.diagnostics[0];
+            return Err(format!("[{id}] {message}"));
+        }
         let shown = shown(&report, &comparison);
         for finding in &shown {
             let Location { line, column } = finding.location;
@@ -514,6 +532,9 @@ fn check(options: &Options) -> Result<u8> {
             for id in &partial.unevaluated {
                 eprintln!("[{id}] {UNEVALUATED}");
             }
+        }
+        for (id, message) in &report.evaluation.diagnostics {
+            eprintln!("rulecheck: [{id}] {message}");
         }
         // Every reason but the last is printed here; main prints the last.
         let mut reasons = cannot_judge(&report);
@@ -579,6 +600,10 @@ fn check(options: &Options) -> Result<u8> {
                     diagnostics.push(json!({ "ruleId": id, "message": UNEVALUATED }));
                 }
             }
+            for (id, message) in &report.evaluation.diagnostics {
+                eprintln!("rulecheck: [{id}] {message}");
+                diagnostics.push(json!({ "ruleId": id, "message": message }));
+            }
             for message in cannot_judge(report) {
                 eprintln!("rulecheck: {message}");
                 diagnostics.push(json!({ "ruleId": null, "message": message }));
@@ -591,6 +616,15 @@ fn check(options: &Options) -> Result<u8> {
                     "stoppedAt": partial.path,
                     "unevaluatedRuleIds": partial.unevaluated,
                 }));
+            } else if report.evaluation.count != 0 {
+                partial_json = Some(json!({
+                    "reason": "evaluation-error",
+                    "unevaluatedRuleIds": report.evaluation.affected,
+                }));
+            }
+            if report.partial.is_some() && report.evaluation.count != 0 {
+                let partial = partial_json.as_mut().expect("set for budget stop");
+                partial["evaluationErrorRuleIds"] = json!(report.evaluation.affected);
             }
         }
         Err(error) => {
@@ -649,7 +683,7 @@ fn check(options: &Options) -> Result<u8> {
         "findings": findings,
         "diagnostics": diagnostics,
     });
-    // Present only after a budget stop, so finished scans keep their v1 shape.
+    // Present only on an incomplete evaluation, so finished scans keep their v1 shape.
     if let Some(partial) = partial_json {
         result["partial"] = partial;
     }
@@ -691,6 +725,9 @@ fn regenerate(options: &Options) -> Result<u8> {
     }
     for id in &report.missing_anchors {
         eprintln!("[{id}] {MISSING_ANCHOR}");
+    }
+    for (id, message) in &report.evaluation.diagnostics {
+        eprintln!("rulecheck: [{id}] {message}");
     }
     if let Some(partial) = &report.partial {
         for id in &partial.unevaluated {
@@ -823,7 +860,7 @@ fn test(rules: &[&CompiledRule]) -> bool {
                         true => rule
                             .matcher
                             .find_all(&fixture.path, content, usize::MAX, &mut Trees::default())
-                            .map(|found| found.into_iter().map(|(at, _)| at).collect()),
+                            .map(|found| found.into_iter().map(|(at, ..)| at).collect()),
                         false => Ok(Vec::new()),
                     };
                     actual.map(|actual: Vec<Location>| {
