@@ -927,6 +927,31 @@ fn typescript_and_tsx_modern_syntax_preserve_later_findings() {
             "src/generic.tsx",
             "const rows = client.sql<Row[]>`select ${id}`;\n",
         ),
+        (
+            "src/quoted-attribute.tsx",
+            concat!(
+                "const A = <img src=\"https://example.test/u/1?s=200&v=4\" />;\n",
+                "const B = <p title='a &amp; b &#x26; c &x &'></p>;\n",
+            ),
+        ),
+        (
+            "src/indexed-import.ts",
+            "type A = Parameters<import(\"./m\").T[\"run\"]>[0];\n",
+        ),
+        (
+            "src/indexed-import.tsx",
+            "type B = import(\"./m\").T[\"run\"];\n",
+        ),
+        (
+            "src/contextual-keyword.ts",
+            concat!(
+                "function f(k: string, v?: string) {\n",
+                "  const override: Record<string, unknown> = {};\n",
+                "  if (v !== undefined) { override[k] = String(v); }\n",
+                "}\n",
+                "class Child extends Parent { override [k]() {} override method() {} }\n",
+            ),
+        ),
     ];
     for (path, source) in sources {
         write(root, path, source);
@@ -949,7 +974,7 @@ fn typescript_and_tsx_modern_syntax_preserve_later_findings() {
         assert!(worktree.contains(&(
             "source/no-debugger".into(),
             path.into(),
-            2,
+            source.lines().count() as u64 + 1,
             1,
             source.len() as u64,
             source.len() as u64 + 9,

@@ -1,26 +1,46 @@
 diff --git a/common/define-grammar.js b/common/define-grammar.js
-index efb0b76..bf0f136 100644
+index efb0b76..9fec012 100644
 --- a/common/define-grammar.js
 +++ b/common/define-grammar.js
+@@ -62 +62 @@ module.exports = function defineGrammar(dialect) {
+-      [$.override_modifier, $.primary_expression],
++      [$.primary_expression, $.override_modifier],
 @@ -66 +66 @@ module.exports = function defineGrammar(dialect) {
 -      [$.call_expression, $._type_query_call_expression],
 +      [$._type_query_call_expression, $.call_expression],
 @@ -73,0 +74 @@ module.exports = function defineGrammar(dialect) {
 +      [$.expression, $._typed_template_call],
-@@ -133,0 +135,4 @@ module.exports = function defineGrammar(dialect) {
+@@ -133,0 +135,21 @@ module.exports = function defineGrammar(dialect) {
 +      // Let the internal lexer fall back to a single ampersand in JSX
 +      // children. A complete named or numeric entity is a longer token.
 +      _jsx_child: ($, original) => choice(original, alias('&', $.jsx_text)),
++      // Keep entity tokens and do not let a bare ampersand swallow a quote
++      // or the start of another entity.
++      unescaped_double_jsx_string_fragment: _ => token.immediate(prec(1, /([^"&]|&[^"&#A-Za-z])+/)),
++      unescaped_single_jsx_string_fragment: _ => token.immediate(prec(1, /([^'&]|&[^'&#A-Za-z])+/)),
++      _jsx_string: $ => choice(
++        seq('"', repeat(choice(
++          alias($.unescaped_double_jsx_string_fragment, $.string_fragment),
++          $.html_character_reference,
++          alias(token.immediate('&'), $.string_fragment),
++        )), '"'),
++        seq("'", repeat(choice(
++          alias($.unescaped_single_jsx_string_fragment, $.string_fragment),
++          $.html_character_reference,
++          alias(token.immediate('&'), $.string_fragment),
++        )), "'"),
++      ),
 +
-@@ -174 +179 @@ module.exports = function defineGrammar(dialect) {
++
+@@ -174 +196 @@ module.exports = function defineGrammar(dialect) {
 -        prec('call', seq(
 +        prec.dynamic(2, prec('call', seq(
-@@ -178 +183 @@ module.exports = function defineGrammar(dialect) {
+@@ -178 +200 @@ module.exports = function defineGrammar(dialect) {
 -        )),
 +        ))),
-@@ -182,0 +188 @@ module.exports = function defineGrammar(dialect) {
+@@ -182,0 +205 @@ module.exports = function defineGrammar(dialect) {
 +        $._typed_template_call,
-@@ -190,0 +197,14 @@ module.exports = function defineGrammar(dialect) {
+@@ -190,0 +214,14 @@ module.exports = function defineGrammar(dialect) {
 +      // A tagged template with type arguments, `sql<{ a: string }>`x``. The callee
 +      // is a primary_expression, as for the template above, so a prefix, binary or
 +      // update operator in front binds to the whole tagged template, as in tsc
@@ -35,3 +55,9 @@ index efb0b76..bf0f136 100644
 +        field('arguments', $.template_string),
 +      )),
 +
+@@ -729,2 +765,0 @@ module.exports = function defineGrammar(dialect) {
+-        prec(-1, alias($._type_query_member_expression_in_type_annotation, $.member_expression)),
+-        prec(-1, alias($._type_query_call_expression_in_type_annotation, $.call_expression)),
+@@ -764,0 +800,2 @@ module.exports = function defineGrammar(dialect) {
++        prec(-1, alias($._type_query_call_expression_in_type_annotation, $.call_expression)),
++        prec(-1, alias($._type_query_member_expression_in_type_annotation, $.member_expression)),

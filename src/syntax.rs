@@ -1278,3 +1278,84 @@ fn decode_specifier(text: &str) -> Result<String> {
     }
     String::from_utf16(&out).map_err(|_| invalid())
 }
+
+#[cfg(test)]
+mod corpus {
+    use super::{LanguageName, dialects, parse};
+    use serde::Deserialize;
+    use std::collections::BTreeMap;
+    use std::{env, fs};
+
+    #[derive(Deserialize)]
+    struct Input {
+        id: String,
+        file: String,
+    }
+
+    #[test]
+    fn jsx_attribute_ampersands_preserve_entity_spans() {
+        let source = r#"<p title="raw &x &&amp; end &" label='&#x26; &'></p>"#;
+        let (name, grammar, _) = dialects(LanguageName::Typescript).pop().unwrap();
+        assert_eq!(name, "TSX");
+        let tree = parse(name, &grammar, source).unwrap();
+        let mut entities = Vec::new();
+        let mut pending = vec![tree.root_node()];
+        while let Some(node) = pending.pop() {
+            if node.kind() == "html_character_reference" {
+                entities.push(&source[node.byte_range()]);
+            }
+            let mut cursor = node.walk();
+            pending.extend(node.named_children(&mut cursor));
+        }
+        assert_eq!(entities, ["&#x26;", "&amp;"]);
+    }
+
+    #[test]
+    #[ignore = "run via node tools/check-typescript-corpus.mjs"]
+    fn public_typescript_corpus() {
+        let path = env::var_os("RULECHECK_TS_CORPUS_MANIFEST").expect("corpus manifest path");
+        let inputs: Vec<Input> =
+            serde_json::from_slice(&fs::read(path).expect("read corpus manifest"))
+                .expect("decode corpus manifest");
+        assert!(!inputs.is_empty(), "empty parser corpus");
+
+        let grammars = dialects(LanguageName::Typescript);
+        let mut actual = BTreeMap::new();
+        for input in &inputs {
+            let (name, grammar, _) = grammars
+                .iter()
+                .find(|(_, _, extensions)| extensions.iter().any(|ext| input.id.ends_with(ext)))
+                .expect("manifest path must have a TypeScript extension");
+            let text = fs::read_to_string(&input.file).expect("read corpus input as UTF-8");
+            if let Err(error) = parse(name, grammar, &text) {
+                actual.insert(input.id.as_str(), error);
+            }
+        }
+
+        let expected: BTreeMap<&str, String> =
+            serde_json::from_str(include_str!("../tests/typescript-corpus-known.json"))
+                .expect("valid pinned parser mismatch list");
+        let changed: Vec<_> = actual
+            .iter()
+            .filter(|(path, error)| expected.get(*path) != Some(*error))
+            .collect();
+        let resolved: Vec<_> = expected
+            .keys()
+            .filter(|path| !actual.contains_key(*path))
+            .collect();
+        if !resolved.is_empty() {
+            println!("Remove resolved mismatch entries: {resolved:#?}");
+        }
+        if !changed.is_empty() {
+            panic!(
+                "new or changed parse diagnostics: {changed:#?}\nobserved mismatch map:\n{}",
+                serde_json::to_string_pretty(&actual).unwrap()
+            );
+        }
+        println!(
+            "Compared {} files; {} pinned parse mismatches",
+            inputs.len(),
+            actual.len()
+        );
+    }
+}
