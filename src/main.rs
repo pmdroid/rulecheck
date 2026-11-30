@@ -461,6 +461,18 @@ fn check(options: &Options) -> Result<u8> {
 
     if options.format == Format::Human {
         let (report, comparison) = judged?;
+        // Preserve the historical first error when there is no partial output
+        // to explain and no other diagnostic to summarize.
+        if report.findings.is_empty()
+            && report.partial.is_none()
+            && report.empty_scopes.is_empty()
+            && report.empty_consistency.is_empty()
+            && report.missing_anchors.is_empty()
+            && report.evaluation.count != 0
+        {
+            let (id, message) = &report.evaluation.diagnostics[0];
+            return Err(format!("[{id}] {message}"));
+        }
         let shown = shown(&report, &comparison);
         for finding in &shown {
             let Location { line, column } = finding.location;
