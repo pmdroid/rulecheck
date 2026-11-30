@@ -4,7 +4,7 @@ use std::{env, fs::File, io, path::PathBuf};
 fn main() {
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
     println!("cargo:rerun-if-changed=grammars");
-    for lang in ["go", "typescript", "tsx"] {
+    for lang in ["go", "go-gaijin", "typescript", "tsx"] {
         let dir = PathBuf::from("grammars").join(lang).join("src");
         let archive = dir.join("parser.c.gz");
         let dst = out.join(format!("{lang}-parser.c"));

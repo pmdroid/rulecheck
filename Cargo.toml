@@ -1,7 +1,8 @@
 [package]
 name = "rulecheck"
-version = "0.1.7"
+version = "0.1.8"
 edition = "2024"
+rust-version = "1.97"
 default-run = "rulecheck"
 description = "Deterministic repository checks for TypeScript-authored rules"
 license = "MIT"
@@ -37,6 +38,15 @@ tree-sitter-bash = "=0.25.1"
 tree-sitter-python = "=0.25.0"
 tree-sitter-rust = "=0.24.2"
 tree-sitter-language = "=0.1.9"
+# Experimental per-rule syntax backends.
+oxc_allocator = "=0.158.0"
+oxc_ast = "=0.158.0"
+oxc_ast_visit = "=0.158.0"
+oxc_parser = "=0.158.0"
+oxc_span = "=0.158.0"
+ruff_python_parser = "=0.0.21"
+ruff_python_ast = "=0.0.21"
+ruff_text_size = "=0.0.21"
 
 tempfile = "3"
 

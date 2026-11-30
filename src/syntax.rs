@@ -7,9 +7,171 @@
 use crate::operators::{Check, Hit};
 use crate::policy::{Result, Span};
 use regex::Regex;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
+use std::io::{Read, Write};
+use std::process::{Command, Stdio};
 use tree_sitter::{Language, Node, Parser, Tree};
+
+mod oxc;
+mod ruff;
+
+/// Parent entries precede their children. An edge may represent a parser field.
+#[derive(Debug, Serialize)]
+pub(super) struct ExperimentalNode {
+    kind: &'static str,
+    start: usize,
+    end: usize,
+    parent: Option<usize>,
+    field: Option<&'static str>,
+}
+
+#[derive(Deserialize)]
+struct WireNode {
+    kind: String,
+    start: usize,
+    end: usize,
+    parent: Option<usize>,
+    field: Option<String>,
+}
+
+type AstSchema = (&'static [&'static str], &'static [&'static str]);
+
+pub const PARSER_WORKER_COMMAND: &str = "__rulecheck_parser_worker";
+const PARSER_INPUT_LIMIT: u64 = crate::policy::MAX_FILE as u64;
+const PARSER_NODE_LIMIT: usize = 200_000;
+
+/// Reuses this native executable as a process boundary for recursive parsers.
+/// Some inputs can exhaust the parser stack; the parent reports an error
+/// instead of losing every check in the run.
+pub fn parser_worker(backend: &str, path: &str) -> Result<u8> {
+    let parse = match backend {
+        "oxc" => oxc::parse,
+        "ruff" => ruff::parse,
+        _ => return Err("invalid parser worker backend".into()),
+    };
+    let mut content = String::new();
+    std::io::stdin()
+        .lock()
+        .take(PARSER_INPUT_LIMIT + 1)
+        .read_to_string(&mut content)
+        .map_err(|err| err.to_string())?;
+    let parsed = if content.len() as u64 > PARSER_INPUT_LIMIT {
+        Err("parser worker input exceeds the file size limit".into())
+    } else {
+        parse(path, &content).and_then(|nodes| {
+            if nodes.len() > PARSER_NODE_LIMIT {
+                Err("parser worker exceeded the syntax node budget".into())
+            } else {
+                Ok(nodes)
+            }
+        })
+    };
+    serde_json::to_writer(std::io::stdout().lock(), &parsed).map_err(|err| err.to_string())?;
+    Ok(0)
+}
+
+fn parse_isolated(backend: Backend, path: &str, content: &str) -> Result<Vec<ExperimentalNode>> {
+    let err = |error| {
+        format!(
+            "{} parser worker could not judge {path}: {error}",
+            backend.name()
+        )
+    };
+    let exe = std::env::current_exe().map_err(|e| err(e.to_string()))?;
+    let mut worker = Command::new(exe)
+        .args([PARSER_WORKER_COMMAND, backend.name(), path])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| err(e.to_string()))?;
+    let fed = worker
+        .stdin
+        .take()
+        .expect("parser worker stdin is piped")
+        .write_all(content.as_bytes());
+    let result = worker.wait_with_output().map_err(|e| err(e.to_string()))?;
+    if !result.status.success() {
+        return Err(err("terminated before returning a result".into()));
+    }
+    fed.map_err(|e| err(e.to_string()))?;
+    let results: std::result::Result<Vec<WireNode>, String> =
+        serde_json::from_slice(&result.stdout).map_err(|e| err(e.to_string()))?;
+    let (kinds, fields) = backend.ast_schema().expect("worker backend has schema");
+    results?
+        .into_iter()
+        .enumerate()
+        .map(|(index, n)| {
+            let kind = kinds
+                .iter()
+                .copied()
+                .find(|kind| *kind == n.kind)
+                .ok_or_else(|| err("emitted an unsupported syntax kind".into()))?;
+            let field = n
+                .field
+                .map(|field| {
+                    fields
+                        .iter()
+                        .copied()
+                        .find(|name| *name == field)
+                        .ok_or_else(|| err("emitted an unsupported field".into()))
+                })
+                .transpose()?;
+            if content.get(n.start..n.end).is_none()
+                || n.parent.is_some_and(|parent| parent >= index)
+            {
+                return Err(err("emitted an invalid syntax node".into()));
+            }
+            Ok(ExperimentalNode {
+                kind,
+                start: n.start,
+                end: n.end,
+                parent: n.parent,
+                field,
+            })
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+enum Backend {
+    #[default]
+    TreeSitter,
+    Gaijin,
+    Oxc,
+    Ruff,
+}
+
+impl Backend {
+    fn ast_schema(self) -> Option<AstSchema> {
+        match self {
+            Self::Oxc => Some((oxc::KINDS, oxc::FIELDS)),
+            Self::Ruff => Some((ruff::KINDS, ruff::FIELDS)),
+            _ => None,
+        }
+    }
+
+    fn matches(self, language: LanguageName) -> bool {
+        matches!(
+            (self, language),
+            (Self::TreeSitter, _)
+                | (Self::Gaijin, LanguageName::Go)
+                | (Self::Oxc, LanguageName::Typescript)
+                | (Self::Ruff, LanguageName::Python)
+        )
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::TreeSitter => "tree-sitter",
+            Self::Gaijin => "gaijin",
+            Self::Oxc => "oxc",
+            Self::Ruff => "ruff",
+        }
+    }
+}
 
 // These generated language entry points are compiled from the pinned,
 // licensed sources documented in grammars/README.md.
@@ -31,6 +193,8 @@ const MAX_NAMES: usize = 16;
 #[serde(deny_unknown_fields)]
 pub struct Selector {
     language: LanguageName,
+    #[serde(default)]
+    backend: Backend,
     node: String,
     #[serde(default, deserialize_with = "crate::policy::present")]
     inside: Option<Inside>,
@@ -162,6 +326,7 @@ impl CompiledCondition {
 
 pub struct SyntaxMatcher {
     language: LanguageName,
+    backend: Backend,
     node: String,
     inside: Option<(Vec<String>, Option<String>)>,
     ignore: Vec<Filter>,
@@ -207,20 +372,57 @@ impl LanguageName {
     }
 }
 
+fn selector_dialects(language: LanguageName, backend: Backend) -> Vec<Dialect> {
+    if backend == Backend::Gaijin {
+        return vec![("Go (Gaijin)", crate::go_gaijin::language(), &[".go"])];
+    }
+    dialects(language)
+}
+
 fn known_kind(language: &Language, name: &str) -> bool {
     language.id_for_node_kind(name, true) != 0
 }
 
 impl Selector {
     pub fn compile(self) -> Result<SyntaxMatcher> {
-        let grammars = dialects(self.language);
-        let (_, family, _) = self.language.describe();
+        let backend = self.backend;
+        let (language, family, _) = self.language.describe();
+        if !backend.matches(self.language) {
+            return Err(format!(
+                "selector backend {} does not support {language}",
+                backend.name()
+            ));
+        }
+        if backend != Backend::TreeSitter && (self.condition.is_some() || self.reference.is_some())
+        {
+            return Err(
+                "experimental syntax backends do not support condition or reference selectors"
+                    .into(),
+            );
+        }
+        let grammars = selector_dialects(self.language, backend);
+        let ast_schema = backend.ast_schema();
         let check_kind = |label: &str, name: &str| {
+            if let Some((kinds, _)) = ast_schema {
+                return if kinds.contains(&name) {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "selector {label} {name:?} is not supported by backend {}",
+                        backend.name()
+                    ))
+                };
+            }
             if grammars
                 .iter()
                 .all(|(_, language, _)| known_kind(language, name))
             {
                 Ok(())
+            } else if backend != Backend::TreeSitter {
+                Err(format!(
+                    "selector {label} {name:?} is not supported by backend {}",
+                    backend.name()
+                ))
             } else {
                 Err(format!(
                     "selector {label} {name:?} is not a named node kind in every {family} grammar"
@@ -239,10 +441,21 @@ impl Selector {
                     check_kind("inside kind", kind)?;
                 }
                 if let Some(field) = &field
-                    && grammars
-                        .iter()
-                        .any(|(_, language, _)| language.field_id_for_name(field).is_none())
+                    && !ast_schema.map_or_else(
+                        || {
+                            grammars
+                                .iter()
+                                .all(|(_, language, _)| language.field_id_for_name(field).is_some())
+                        },
+                        |(_, fields)| fields.contains(&field.as_str()),
+                    )
                 {
+                    if backend != Backend::TreeSitter {
+                        return Err(format!(
+                            "selector inside.field {field:?} is not supported by backend {}",
+                            backend.name()
+                        ));
+                    }
                     return Err(format!(
                         "selector inside.field {field:?} is not a field in every {family} grammar"
                     ));
@@ -324,6 +537,7 @@ impl Selector {
 
         Ok(SyntaxMatcher {
             language: self.language,
+            backend,
             node: self.node,
             inside,
             ignore,
@@ -396,7 +610,7 @@ impl SyntaxMatcher {
         trees: &mut Trees,
         limit: usize,
     ) -> Result<Vec<Hit>> {
-        let (name, language) = dialects(self.language)
+        let (name, language) = selector_dialects(self.language, self.backend)
             .into_iter()
             .find(|(_, _, extensions)| extensions.iter().any(|ext| path.ends_with(ext)))
             .map(|(name, language, _)| (name, language))
@@ -406,6 +620,9 @@ impl SyntaxMatcher {
                     "syntax rules for {language} apply to {extensions} files; narrow the path scope"
                 )
             })?;
+        if self.backend.ast_schema().is_some() {
+            return self.find_ast(path, content, trees, limit);
+        }
         let tree = trees.parse(name, &language, content)?;
         let root = tree.root_node();
         let mut found: Vec<Hit> = Vec::new();
@@ -467,6 +684,47 @@ impl SyntaxMatcher {
         }
     }
 
+    fn find_ast(
+        &self,
+        path: &str,
+        content: &str,
+        trees: &mut Trees,
+        limit: usize,
+    ) -> Result<Vec<Hit>> {
+        let nodes = trees.experimental(self.backend, path, content)?;
+        let mut enclosed = Vec::with_capacity(nodes.len());
+        let mut spans = Vec::new();
+        for node in nodes {
+            let inside = match &self.inside {
+                None => true,
+                Some((kinds, field)) => node.parent.is_some_and(|parent| {
+                    enclosed[parent]
+                        || (kinds.iter().any(|kind| kind == nodes[parent].kind)
+                            && field
+                                .as_deref()
+                                .is_none_or(|field| node.field == Some(field)))
+                }),
+            };
+            enclosed.push(inside);
+            if inside
+                && node.kind == self.node
+                && !self
+                    .ignore
+                    .iter()
+                    .any(|filter| filter.matches(&content[node.start..node.end]))
+            {
+                spans.push((node.start, node.end));
+            }
+        }
+        spans.sort_unstable_by_key(|&(start, end)| (start, std::cmp::Reverse(end)));
+        spans.dedup();
+        Ok(spans
+            .into_iter()
+            .take(limit)
+            .map(|(start, end)| Span { start, end }.into())
+            .collect())
+    }
+
     /// The frame of a node whose own enclosure is already known. A node of an
     /// `inside` kind encloses all its children, or with a field only the
     /// children in that field.
@@ -507,18 +765,38 @@ impl SyntaxMatcher {
 /// The parse trees of one file, by grammar name. A tree with errors is kept as
 /// its error, so later rules report the same position without parsing again.
 #[derive(Default)]
-pub struct Trees(Vec<(&'static str, std::result::Result<Tree, String>)>);
+pub struct Trees {
+    trees: Vec<(&'static str, std::result::Result<Tree, String>)>,
+    asts: Vec<(Backend, Result<Vec<ExperimentalNode>>)>,
+}
 
 impl Trees {
     fn parse(&mut self, name: &'static str, language: &Language, content: &str) -> Result<&Tree> {
-        let index = match self.0.iter().position(|(cached, _)| *cached == name) {
+        let index = match self.trees.iter().position(|(cached, _)| *cached == name) {
             Some(index) => index,
             None => {
-                self.0.push((name, parse(name, language, content)));
-                self.0.len() - 1
+                self.trees.push((name, parse(name, language, content)));
+                self.trees.len() - 1
             }
         };
-        self.0[index].1.as_ref().map_err(Clone::clone)
+        self.trees[index].1.as_ref().map_err(Clone::clone)
+    }
+
+    fn experimental(
+        &mut self,
+        backend: Backend,
+        path: &str,
+        content: &str,
+    ) -> Result<&[ExperimentalNode]> {
+        let index = match self.asts.iter().position(|(cached, _)| *cached == backend) {
+            Some(index) => index,
+            None => {
+                let parsed = parse_isolated(backend, path, content);
+                self.asts.push((backend, parsed));
+                self.asts.len() - 1
+            }
+        };
+        self.asts[index].1.as_deref().map_err(Clone::clone)
     }
 }
 

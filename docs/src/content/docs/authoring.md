@@ -338,6 +338,39 @@ selector: {
 
 Node kinds and fields are the grammar's own names, and the evaluator checks them against the language's grammars when it loads the policy: both TypeScript and TSX for `"typescript"`, and the one grammar for `"rust"`, `"go"` or `"python"`. An unknown name, one that only TSX has, such as `jsx_element`, or one from the other language, such as `comment` in a Rust rule, exits 2 and names the rule. Rulecheck pins its parser and language grammars exactly, because a grammar update can change which nodes a selector picks. A file in scope that doesn't parse without errors can't be judged: `check` exits 2 and names the file and position, and `test` reports that fixture as one that cannot be judged and exits 1. Files are read up to 1 MiB, and matching walks the tree once, so deep nesting doesn't make a check slow. Without `matches: "all"`, syntax rules report the first selected node only, and `check --all-matches` refuses them.
 
+### Opt in to a different syntax parser
+
+Existing syntax rules use their original Tree-sitter grammar. Set `selector.backend`
+on an individual rule to try one of the experimental parsers:
+
+| `language` | `backend` | Available selectors |
+| --- | --- | --- |
+| `typescript` | `oxc` | `program`, `comment`, `function_declaration`, `function_expression`, `arrow_function`, `statement_block`, `import_statement`, `import_expression`, `export_statement`, `call_expression`, `string`; fields `body` and `source` where present |
+| `python` | `ruff` | `module`, `function_definition`, `comment`; no named fields |
+| `go` | `gaijin` | [Gaijin's own Go grammar node kinds and fields](https://github.com/GaijinEntertainment/tree-sitter-golang/blob/v1.27.1/src/node-types.json) |
+
+```ts
+selector: {
+  language: "typescript",
+  backend: "oxc",
+  node: "comment",
+  inside: { kinds: ["function_declaration"], field: "body" },
+  matches: "all",
+},
+```
+
+The parsers are bundled natively; **changing backend changes what your
+selector means**. Gaijin names function literals `function_literal`, not
+`func_literal`, and can represent `f[T](x)` with an index expression
+rather than a type-argument node. Run your rule fixtures and compare the
+findings before opting an existing rule in. Re-record that rule's baseline:
+the parser choice is part of its matcher digest. Selecting a backend with
+the wrong language or using an unsupported kind or field fails policy
+validation; a parser diagnostic fails the check rather than falling back.
+Experimental backends support `inside`, `ignore`, and `matches`, not
+`condition` or `reference`. Text rules' `ignoreInside` keeps its
+existing parser. There is no repository-wide switch.
+
 ### Counting syntax nodes
 
 A syntax rule with `selector.matches: "all"` has the same adoption path as a text or structured rule. Prove it with `expectAll` fixtures, record the existing findings in a [baseline](../baselines/), and fail only on additions. The default `check` is unchanged: it still reports the first selected node per file, the same finding as without `matches`.
