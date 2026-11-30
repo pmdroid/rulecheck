@@ -166,16 +166,38 @@ struct Where {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 enum Assert {
+    #[serde(rename_all = "camelCase")]
+    EqualsKeyTemplate {
+        key_pattern: String,
+        value_template: String,
+        message: Option<String>,
+    },
     Present {},
     Absent {},
-    Equals { value: serde_json::Value },
-    NotEquals { value: serde_json::Value },
-    HasKey { key: String },
-    HasPath { path: Vec<Segment> },
-    Matches { pattern: String },
-    NotMatches { pattern: String },
-    ExactKeys { keys: Vec<String> },
-    Contains { value: serde_json::Value },
+    Equals {
+        value: serde_json::Value,
+    },
+    NotEquals {
+        value: serde_json::Value,
+    },
+    HasKey {
+        key: String,
+    },
+    HasPath {
+        path: Vec<Segment>,
+    },
+    Matches {
+        pattern: String,
+    },
+    NotMatches {
+        pattern: String,
+    },
+    ExactKeys {
+        keys: Vec<String>,
+    },
+    Contains {
+        value: serde_json::Value,
+    },
 }
 
 /// A rule's scalar value: a string, or for JSON a boolean or null.
@@ -221,7 +243,14 @@ enum Step {
     Descendant(String),
 }
 
+struct DerivedValue {
+    key: Regex,
+    value: crate::message::Template,
+    check: crate::operators::Check,
+}
+
 enum Check {
+    Derived(DerivedValue),
     Present,
     Absent,
     Equals(Expected),
@@ -333,6 +362,28 @@ impl Structure {
             }
         };
         let check = match self.assert {
+            Assert::EqualsKeyTemplate {
+                key_pattern,
+                value_template,
+                message,
+            } => {
+                if !matches!(format, Format::Json)
+                    || !matches!(
+                        path.last(),
+                        Some(Step::Key(_) | Step::Each(Each::Mapping, _) | Step::Descendant(_))
+                    )
+                {
+                    return Err(
+                        "equals-key-template requires JSON and a path selecting mapping entries"
+                            .into(),
+                    );
+                }
+                let key = regex(&key_pattern, "structure assert keyPattern")?;
+                let names: Vec<_> = key.capture_names().flatten().collect();
+                let value = crate::message::Template::parse_names(&value_template, &names)?;
+                let check = crate::operators::Check::new(message.as_deref(), &names)?;
+                Check::Derived(DerivedValue { key, value, check })
+            }
             Assert::Present {} | Assert::Absent {} if empty => {
                 return Err("present and absent assertions need at least one path segment".into());
             }
@@ -839,7 +890,12 @@ fn selections(next: &[Selected]) -> Result<()> {
 
 impl StructuredMatcher {
     /// Every finding in ascending byte order, at most `limit`.
-    pub fn find_all(&self, path: &str, content: &str, limit: usize) -> Result<Vec<Span>> {
+    pub fn find_all(
+        &self,
+        path: &str,
+        content: &str,
+        limit: usize,
+    ) -> Result<Vec<crate::operators::Hit>> {
         if !self.format.applies(path) {
             return Err(match self.format {
                 Format::Yaml => {
@@ -853,6 +909,42 @@ impl StructuredMatcher {
             Format::Yaml => parse(content)?,
             Format::Json => parse_json(content)?,
         };
+        if let Check::Derived(derived) = &self.check {
+            let mut hits = std::collections::BTreeMap::new();
+            let mut reads = 0;
+            for document in &documents {
+                let mut walk = Walk::new(document, &mut reads);
+                let (current, _) = select(&mut walk, &self.path)?;
+                for selected in current {
+                    let Some(key) = key_text(walk.nodes, selected.at) else {
+                        continue;
+                    };
+                    let Some(captures) = derived.key.captures(key) else {
+                        continue;
+                    };
+                    let get = |name: &str| captures.name(name).map(|value| value.as_str());
+                    let node = &walk.nodes[selected.node];
+                    let at = Span {
+                        start: node.start,
+                        end: node.end,
+                    };
+                    if let Some(hit) = derived.check.judge(at, get, || {
+                        let actual = match &node.value {
+                            Value::Scalar(value, Type::String) => value.as_str(),
+                            _ => "",
+                        };
+                        let equals = derived.value.equals_with(actual, get)?;
+                        Ok(matches!(node.value, Value::Scalar(_, Type::String)) && equals)
+                    })? {
+                        hits.entry(at).or_insert(hit);
+                        if hits.len() > limit {
+                            hits.pop_last();
+                        }
+                    }
+                }
+            }
+            return Ok(hits.into_values().collect());
+        }
         // A node reached through several aliases is one authored finding.
         let mut spans = BTreeSet::new();
         if documents.is_empty() && matches!(self.check, Check::Present) {
@@ -862,7 +954,7 @@ impl StructuredMatcher {
         for document in &documents {
             self.check(content, &mut Walk::new(document, &mut reads), &mut spans)?;
         }
-        Ok(spans.into_iter().take(limit).collect())
+        Ok(spans.into_iter().take(limit).map(Into::into).collect())
     }
 
     fn check(&self, content: &str, walk: &mut Walk, spans: &mut BTreeSet<Span>) -> Result<()> {
@@ -877,6 +969,9 @@ impl StructuredMatcher {
         for selected in &current {
             let node = &nodes[selected.node];
             match (&self.check, &node.value) {
+                (Check::Derived(_), _) => {
+                    unreachable!("derived comparisons are evaluated separately")
+                }
                 (Check::Present, _) => {}
                 (Check::Absent, _) => {
                     spans.insert(span(selected.at));
