@@ -1,0 +1,85 @@
+---
+import "../styles/landing.css";
+const base = import.meta.env.BASE_URL.replace(/\/?$/, "/");
+const repo = "https://github.com/pmdroid/rulecheck";
+const topics = [
+  ["Text and paths", "Ban a string, require companion text, or forbid a file from entering a directory.", "authoring/#require-text-in-the-same-file"],
+  ["Structured configuration", "Check fields in YAML and JSON, or literal attributes in static HCL.", "authoring/#static-hcl"],
+  ["Source syntax", "Check language constructs and relative TypeScript imports without matching unrelated strings.", "authoring/#syntax-rules"],
+  ["Cross-file consistency", "Compare values or check that references point to paths in the repository.", "authoring/#consistency-rules"],
+];
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="Turn repository conventions into deterministic checks. Write rules in TypeScript, test them with fixtures, and run them locally or in CI." />
+    <meta name="theme-color" content="#f5f5ec" />
+    <link rel="icon" type="image/svg+xml" href={base + "rulecheck.svg"} />
+    <title>Rulecheck · Repository conventions you can enforce</title>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <header class="frame masthead">
+      <a class="brand" href={base}><img src={base + "rulecheck.svg"} alt="" width="32" height="32" /> Rulecheck</a>
+      <nav aria-label="Main">
+        <a href={base + "quickstart/"}>Docs</a>
+        <a href={base + "cookbook/"}>Cookbook</a>
+        <a href={repo}>GitHub <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 12 12 4M5 4h7v7" /></svg></a>
+      </nav>
+    </header>
+    <main id="main">
+      <section class="hero frame" aria-labelledby="headline">
+        <div class="pitch">
+          <h1 id="headline">Turn conventions into checks.</h1>
+          <p>Write a rule in TypeScript, prove it with fixtures, and run the same deterministic check on your laptop and in CI.</p>
+          <div class="actions">
+            <a class="primary" href={base + "quickstart/"}>Try your first rule <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10m-4-4 4 4-4 4" /></svg></a>
+            <a class="secondary" href={base + "cookbook/"}>Browse rule examples</a>
+          </div>
+        </div>
+        <figure class="terminal">
+          <figcaption><span>Terminal</span><span>Example repository</span></figcaption>
+          <div class="terminal-body">
+            <p class="command"><span aria-hidden="true">$</span> rulecheck test</p>
+            <p class="pass">2 fixtures passed</p>
+            <p class="command next"><span aria-hidden="true">$</span> rulecheck check</p>
+            <p class="location">config/app.toml:1:1:</p>
+            <p class="finding">[config/no-legacy-mode]</p>
+            <p>Remove legacy_mode or set it to false.</p>
+            <p class="exit">Exit 1: violation</p>
+          </div>
+        </figure>
+      </section>
+      <section class="band" aria-labelledby="workflow">
+        <div class="frame guide">
+          <h2 id="workflow">From code review to a repeatable check.</h2>
+          <ol>
+            <li><strong>Write the rule.</strong> Say which files it covers, what to catch, and how to fix it.</li>
+            <li><strong>Prove it with fixtures.</strong> Include one example that passes and one that should be flagged.</li>
+            <li><strong>Run it in CI.</strong> Check an exact Git commit, with file and line numbers for each finding.</li>
+          </ol>
+        </div>
+      </section>
+      <section class="frame rulebook" aria-labelledby="checks">
+        <div>
+          <h2 id="checks">Pick the smallest check that fits.</h2>
+          <p>Use Rulecheck for repository conventions. Keep your existing linter and tests for what they already do well.</p>
+          <a class="secondary" href={base + "capabilities/"}>Compare capabilities</a>
+        </div>
+        <dl>
+          {topics.map(([label, copy, href]) => <div><dt><a href={base + href}>{label}</a></dt><dd>{copy}</dd></div>)}
+        </dl>
+      </section>
+      <section class="frame install" aria-labelledby="install">
+        <div><h2 id="install">Try one rule.</h2><p>Install the CLI with Cargo, or use a prebuilt archive. The npm package is the authoring SDK.</p></div>
+        <div><pre><code>cargo install --locked rulecheck</code></pre><a href={base + "install/"}>See all install options</a></div>
+      </section>
+    </main>
+    <footer class="frame footer">
+      <a class="brand" href={base}>Rulecheck</a>
+      <nav aria-label="Footer"><a href={base + "cli/"}>CLI reference</a><a href={repo + "/releases"}>Releases</a><a href={repo + "/blob/main/LICENSE"}>MIT license</a></nav>
+    </footer>
+  </body>
+</html>

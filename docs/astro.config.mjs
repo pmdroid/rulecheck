@@ -8,17 +8,24 @@ export default defineConfig({
   integrations: [
     starlight({
       title: "Rulecheck",
+      favicon: "/rulecheck.svg",
+      customCss: ["./src/styles/docs.css"],
       social: [{ icon: "github", label: "GitHub", href: "https://github.com/pmdroid/rulecheck" }],
       sidebar: [
-        { label: "Overview", slug: "" },
-        { label: "Quickstart", slug: "quickstart" },
-        { label: "Install from release archives", slug: "install" },
-        { label: "Authoring rules", slug: "authoring" },
-        { label: "Choose a check", slug: "capabilities" },
-        { label: "Rule cookbook", slug: "cookbook" },
-        { label: "CLI reference", slug: "cli" },
-        { label: "Baselines", slug: "baselines" },
-        { label: "CI and Paws", slug: "ci" },
+        { label: "Get started", items: [
+          { label: "Quickstart", slug: "quickstart" },
+          { label: "Install options", slug: "install" },
+        ] },
+        { label: "Write rules", items: [
+          { label: "Authoring", slug: "authoring" },
+          { label: "Choose a check", slug: "capabilities" },
+          { label: "Cookbook", slug: "cookbook" },
+        ] },
+        { label: "Run checks", items: [
+          { label: "CLI reference", slug: "cli" },
+          { label: "Baselines", slug: "baselines" },
+          { label: "CI", slug: "ci" },
+        ] },
       ],
     }),
   ],

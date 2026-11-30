@@ -23,5 +23,7 @@ git init -q
 mkdir -p .rulecheck/rules
 cp "$root/docs/examples/rules/literal.rule.ts" .rulecheck/rules/
 cp "$root/tests/fixtures/hcl/acl.rule.ts" .rulecheck/rules/
+awk '/^```ts$/ { inside=1; next } /^```$/ && inside { exit } inside' "$root/sdk/README.md" > .rulecheck/rules/registry-quickstart.rule.ts
+test -s .rulecheck/rules/registry-quickstart.rule.ts
 "$root/node_modules/.bin/tsc" --strict --noEmit --module nodenext .rulecheck/rules/*.rule.ts
 node "$root/tools/build.mjs" --root "$demo" >/dev/null

@@ -1,17 +1,49 @@
-# Rulecheck SDK
+# Rulecheck TypeScript SDK
 
-```sh
-npm install -D @pmdroid/rulecheck typescript
+`@pmdroid/rulecheck` provides authoring types and the `defineRule` helper. **It is not the CLI.** The CLI parses rules as static data and checks the repository with its Rust evaluator.
+
+## Quickstart
+
+1. Install Git and Node.js 20+ with npm on Linux or macOS. Install the CLI with `cargo install --locked rulecheck` or [download a prebuilt archive](https://github.com/pmdroid/rulecheck/releases).
+2. In a Git repo, install the SDK and TypeScript:
+
+   ```sh
+   npm install -D @pmdroid/rulecheck typescript
+   mkdir -p .rulecheck/rules
+   ```
+
+3. Save this as `.rulecheck/rules/no-legacy-mode.rule.ts`:
+
+```ts
+import { defineRule } from "@pmdroid/rulecheck";
+
+export default defineRule({
+  id: "config/no-legacy-mode",
+  kind: "text",
+  paths: ["config/*.toml"],
+  pattern: { kind: "literal", value: "legacy_mode = true" },
+  remediation: "Remove legacy_mode or set it to false.",
+  fixtures: [
+    { path: "config/app.toml", content: "legacy_mode = false\n", expect: null },
+    { path: "config/app.toml", content: "legacy_mode = true\n", expect: { line: 1, column: 1 } },
+  ],
+});
 ```
 
-Use `import { defineRule } from "@pmdroid/rulecheck"` in a `.rule.ts` file.
-This package provides authoring types and a small identity helper. It does not install
-the Rust evaluator or the CLI. [See the Rulecheck repository](https://github.com/pmdroid/rulecheck)
-for CLI setup and the [rule cookbook](https://github.com/pmdroid/rulecheck/blob/main/docs/src/content/docs/cookbook.mdx).
-Include `.rulecheck/rules/**/*.rule.ts` in your TypeScript project's `include`, then run
-`npx tsc --noEmit` to check the types. To evaluate rules and run their fixtures, use the
-separately installed CLI: `rulecheck check` and `rulecheck test`. Rule modules are parsed
-as data, not executed, and no policy JSON file needs to be generated or committed.
+4. Check the types, run the fixtures, and check a file:
+
+   ```sh
+   mkdir -p config
+   printf 'legacy_mode = false\n' > config/app.toml
+   git add .rulecheck/rules config/app.toml
+   npx tsc --noEmit --strict --module nodenext .rulecheck/rules/no-legacy-mode.rule.ts
+   rulecheck test --strict-fixtures
+   rulecheck check
+   ```
+
+Change the value in the example file to `true` and rerun `rulecheck check` to see the finding. In an existing TypeScript project, you can add `.rulecheck/rules/**/*.rule.ts` to your tsconfig and run `npx tsc --noEmit` instead.
+
+[Full quickstart](https://github.com/pmdroid/rulecheck/blob/main/docs/src/content/docs/quickstart.md) · [Authoring guide](https://github.com/pmdroid/rulecheck/blob/main/docs/src/content/docs/authoring.md) · [Rule cookbook](https://github.com/pmdroid/rulecheck/blob/main/docs/src/content/docs/cookbook.mdx)
 
 ## Releases
 
