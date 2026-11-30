@@ -11,6 +11,20 @@ use serde::Deserialize;
 use std::collections::HashSet;
 use tree_sitter::{Language, Node, Parser, Tree};
 
+// These generated language entry points are compiled from the pinned,
+// licensed sources documented in grammars/README.md.
+unsafe extern "C" {
+    fn tree_sitter_go() -> *const ();
+    fn tree_sitter_typescript() -> *const ();
+    fn tree_sitter_tsx() -> *const ();
+}
+const GO: tree_sitter_language::LanguageFn =
+    unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_go) };
+const TYPESCRIPT: tree_sitter_language::LanguageFn =
+    unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_typescript) };
+const TSX: tree_sitter_language::LanguageFn =
+    unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_tsx) };
+
 const MAX_NAMES: usize = 16;
 
 #[derive(Deserialize)]
@@ -168,19 +182,11 @@ type Dialect = (&'static str, Language, &'static [&'static str]);
 fn dialects(language: LanguageName) -> Vec<Dialect> {
     match language {
         LanguageName::Typescript => vec![
-            (
-                "TypeScript",
-                tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
-                &[".ts", ".mts", ".cts"],
-            ),
-            (
-                "TSX",
-                tree_sitter_typescript::LANGUAGE_TSX.into(),
-                &[".tsx"],
-            ),
+            ("TypeScript", TYPESCRIPT.into(), &[".ts", ".mts", ".cts"]),
+            ("TSX", TSX.into(), &[".tsx"]),
         ],
         LanguageName::Rust => vec![("Rust", tree_sitter_rust::LANGUAGE.into(), &[".rs"])],
-        LanguageName::Go => vec![("Go", tree_sitter_go::LANGUAGE.into(), &[".go"])],
+        LanguageName::Go => vec![("Go", GO.into(), &[".go"])],
         LanguageName::Python => vec![(
             "Python",
             tree_sitter_python::LANGUAGE.into(),

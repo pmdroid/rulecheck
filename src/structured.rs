@@ -174,6 +174,10 @@ enum Assert {
     EqualsKeyTemplate {
         key_pattern: String,
         value_template: String,
+        #[serde(default, deserialize_with = "crate::policy::present")]
+        value_path: Option<Vec<Segment>>,
+        #[serde(default, deserialize_with = "crate::policy::present")]
+        require_match: Option<bool>,
         message: Option<String>,
     },
     Present {},
@@ -251,6 +255,8 @@ enum Step {
 }
 
 struct DerivedValue {
+    path: Vec<Step>,
+    require_match: bool,
     key: Regex,
     value: crate::message::Template,
     check: crate::operators::Check,
@@ -353,6 +359,23 @@ fn steps(path: Vec<Segment>, format: Format, what: &str) -> Result<Vec<Step>> {
         .collect()
 }
 
+fn relative_steps(path: Vec<Segment>, format: Format, field: &str) -> Result<Vec<Step>> {
+    if path.is_empty() {
+        return Err(format!(
+            "a {field} assertion needs at least one path segment"
+        ));
+    }
+    if path
+        .iter()
+        .any(|segment| matches!(segment, Segment::Each(..) | Segment::Descendant(_)))
+    {
+        return Err(format!(
+            "{field} segments are key or index steps; move each or descendant into the structure path"
+        ));
+    }
+    steps(path, format, field)
+}
+
 impl Structure {
     pub fn compile(self) -> Result<StructuredMatcher> {
         let format = self.format;
@@ -372,6 +395,8 @@ impl Structure {
             Assert::EqualsKeyTemplate {
                 key_pattern,
                 value_template,
+                value_path,
+                require_match,
                 message,
             } => {
                 if !matches!(format, Format::Json)
@@ -389,7 +414,17 @@ impl Structure {
                 let names: Vec<_> = key.capture_names().flatten().collect();
                 let value = crate::message::Template::parse_names(&value_template, &names)?;
                 let check = crate::operators::Check::new(message.as_deref(), &names)?;
-                Check::Derived(DerivedValue { key, value, check })
+                let path = match value_path {
+                    Some(path) => relative_steps(path, format, "equals-key-template valuePath")?,
+                    None => Vec::new(),
+                };
+                Check::Derived(DerivedValue {
+                    key,
+                    value,
+                    check,
+                    path,
+                    require_match: require_match.unwrap_or(false),
+                })
             }
             Assert::Present {} | Assert::Absent {} if empty => {
                 return Err("present and absent assertions need at least one path segment".into());
@@ -400,22 +435,7 @@ impl Structure {
             Assert::NotEquals { value: v } => Check::NotEquals(value(v)?),
             Assert::Contains { value: v } => Check::Contains(value(v)?),
             Assert::HasKey { key: k } => Check::HasKey(key(k)?),
-            Assert::HasPath { path } => {
-                if path.is_empty() {
-                    return Err("a has-path assertion needs at least one path segment".into());
-                }
-                if path
-                    .iter()
-                    .any(|segment| matches!(segment, Segment::Each(..) | Segment::Descendant(_)))
-                {
-                    return Err(
-                        "has-path segments are key or index steps; move each or descendant into \
-                         the structure path"
-                            .into(),
-                    );
-                }
-                Check::HasPath(steps(path, format, "has-path")?)
-            }
+            Assert::HasPath { path } => Check::HasPath(relative_steps(path, format, "has-path")?),
             Assert::Matches { pattern } => {
                 Check::Matches(regex(&pattern, "structure assert pattern")?)
             }
@@ -877,7 +897,7 @@ impl<'a> Walk<'a> {
 
     /// Whether the key and index steps of `path` all find a node from a
     /// selected node.
-    fn reaches(&mut self, selected: &Selected, path: &[Step]) -> Result<bool> {
+    fn relative(&mut self, selected: &Selected, path: &[Step]) -> Result<Option<usize>> {
         let nodes = self.nodes;
         let (mut index, mut trail) = (selected.node, selected.trail.clone());
         for step in path {
@@ -895,11 +915,11 @@ impl<'a> Walk<'a> {
                 _ => None,
             };
             let Some(child) = child else {
-                return Ok(false);
+                return Ok(None);
             };
             (index, trail) = self.enter(child, &trail)?;
         }
-        Ok(true)
+        Ok(Some(index))
     }
 }
 
@@ -943,7 +963,8 @@ impl StructuredMatcher {
             let mut reads = 0;
             for document in &documents {
                 let mut walk = Walk::new(document, &mut reads);
-                let (current, _) = select(&mut walk, &self.path)?;
+                let (current, deepest) = select(&mut walk, &self.path)?;
+                let mut matched = false;
                 for selected in current {
                     let Some(key) = key_text(walk.nodes, selected.at) else {
                         continue;
@@ -951,24 +972,46 @@ impl StructuredMatcher {
                     let Some(captures) = derived.key.captures(key) else {
                         continue;
                     };
+                    matched = true;
                     let get = |name: &str| captures.name(name).map(|value| value.as_str());
-                    let node = &walk.nodes[selected.node];
+                    let target = walk.relative(&selected, &derived.path)?;
+                    // A missing field is reported at its parent entry.
+                    let node = &walk.nodes[target.unwrap_or(selected.node)];
                     let at = Span {
                         start: node.start,
                         end: node.end,
                     };
                     if let Some(hit) = derived.check.judge(at, get, || {
-                        let actual = match &node.value {
-                            Value::Scalar(value, Type::String) => value.as_str(),
+                        let actual = match (target, &node.value) {
+                            (Some(_), Value::Scalar(value, Type::String)) => value.as_str(),
                             _ => "",
                         };
                         let equals = derived.value.equals_with(actual, get)?;
-                        Ok(matches!(node.value, Value::Scalar(_, Type::String)) && equals)
+                        Ok(target.is_some()
+                            && matches!(node.value, Value::Scalar(_, Type::String))
+                            && equals)
                     })? {
                         hits.entry(at).or_insert(hit);
                         if hits.len() > limit {
                             hits.pop_last();
                         }
+                    }
+                }
+                if !matched && derived.require_match {
+                    let node = &walk.nodes[deepest];
+                    let span = Span {
+                        start: node.start,
+                        end: node.end,
+                    };
+                    hits.insert(
+                        span,
+                        crate::operators::Hit {
+                            span,
+                            message: Some("No selected key matched keyPattern.".into()),
+                        },
+                    );
+                    if hits.len() > limit {
+                        hits.pop_last();
                     }
                 }
             }
@@ -1043,7 +1086,7 @@ impl StructuredMatcher {
                     }
                 }
                 (Check::HasPath(path), _) => {
-                    if !walk.reaches(selected, path)? {
+                    if walk.relative(selected, path)?.is_none() {
                         spans.insert(span(selected.at));
                     }
                 }

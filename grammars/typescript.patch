@@ -1,0 +1,7 @@
+diff --git a/common/define-grammar.js b/common/define-grammar.js
+index efb0b76..059e30a 100644
+--- a/common/define-grammar.js
++++ b/common/define-grammar.js
+@@ -66 +66 @@ module.exports = function defineGrammar(dialect) {
+-      [$.call_expression, $._type_query_call_expression],
++      [$._type_query_call_expression, $.call_expression],

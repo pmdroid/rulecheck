@@ -17,6 +17,11 @@ export default defineRule({
   remediation: "Import through the public boundary.",
   fixtures: [
     {
+      path: "src/ui/deep/query.ts",
+      content: "const typed = load<typeof import('../../db/typed')>();",
+      expectAll: [{ line: 1, column: 34 }],
+    },
+    {
       path: "src/ui/deep/view.tsx",
       content: "import { q } from '../../db/query';\nexport * from '../../db/types';\nconst load = import(/* chunk */ '../../db/lazy');\n",
       expectAll: [{ line: 1, column: 19 }, { line: 2, column: 15 }, { line: 3, column: 33 }],

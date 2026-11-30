@@ -1,7 +1,7 @@
 //! Static HCL body/attribute adapter. No Terraform evaluation.
 use super::{Document, MAX_DEPTH, MAX_NODES, Node, Type, Value};
 use hcl_edit::Span;
-use hcl_edit::expr::{Expression, UnaryOperator};
+use hcl_edit::expr::{Expression, ObjectKey, UnaryOperator};
 use hcl_edit::structure::{BlockLabel, Body, Structure};
 use hcl_edit::template::{Element, Template};
 use std::collections::HashMap;
@@ -220,9 +220,22 @@ impl Tree {
                 }
                 return Ok(seq);
             }
-            // hcl-edit coalesces repeated object keys before exposing the AST.
-            // Don't judge an object from an inventory that may have lost entries.
-            Expression::Object(_) => Value::Opaque("object expression"),
+            Expression::Object(object) => {
+                // hcl-edit rejects identical parsed keys; insert also rejects
+                // duplicates after decoding (e.g. owner and "owner").
+                if object.iter().any(|(key, _)| literal_key(key).is_none()) {
+                    Value::Opaque("object with a computed key")
+                } else {
+                    let map = self.push(Value::Mapping(Vec::new()), span, depth)?;
+                    for (key, value) in object.iter() {
+                        let name = literal_key(key).expect("keys checked above");
+                        let key_span = key.span().expect("parsed object key span");
+                        let value = self.expr(value.expr(), depth + 1)?;
+                        self.insert(map, name, key_span, value, depth + 1)?;
+                    }
+                    return Ok(map);
+                }
+            }
             Expression::Parenthesis(_) => Value::Opaque("parenthesized expression"),
             Expression::Variable(_) => Value::Opaque("variable or keyword"),
             Expression::Conditional(_) => Value::Opaque("conditional"),
@@ -232,6 +245,15 @@ impl Tree {
             Expression::ForExpr(_) => Value::Opaque("for expression"),
         };
         self.push(value, span, depth)
+    }
+}
+
+fn literal_key(key: &ObjectKey) -> Option<String> {
+    match key {
+        ObjectKey::Ident(name) => Some(name.as_str().into()),
+        ObjectKey::Expression(Expression::String(text)) => Some(text.value().into()),
+        ObjectKey::Expression(Expression::StringTemplate(template)) => literal(template.iter()),
+        ObjectKey::Expression(_) => None,
     }
 }
 
