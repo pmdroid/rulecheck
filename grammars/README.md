@@ -11,7 +11,7 @@ corresponding patch with `git apply --unidiff-zero /path/to/rulecheck/grammars/<
 Run tree-sitter CLI **0.26.3** with `generate --abi 15`.
 
 - Go: [tree-sitter-go](https://github.com/tree-sitter/tree-sitter-go/tree/2346a3ab1bb3857b48b29d779a1ef9799a248cd7), generated at its root. The patch accepts expressions as the single argument to Go 1.26 `new`, without changing `make`'s type-first argument grammar.
-- TypeScript and TSX: [tree-sitter-typescript](https://github.com/tree-sitter/tree-sitter-typescript/tree/75b3874edb2dc714fb1fd77a32013d0f8699989f), generated once each in `typescript/` and `tsx/`, with `tree-sitter-javascript@0.23.1` available in the upstream checkout. The patch gives the type-query call production priority when parsing `typeof import()` in a type argument.
+- TypeScript and TSX: [tree-sitter-typescript](https://github.com/tree-sitter/tree-sitter-typescript/tree/75b3874edb2dc714fb1fd77a32013d0f8699989f), generated once each in `typescript/` and `tsx/`, with `tree-sitter-javascript@0.23.1` available in the upstream checkout. The patch gives type-query calls priority in type arguments, backports the [tagged template type arguments fix](https://github.com/tree-sitter/tree-sitter-typescript/pull/382) from commit `3517fdf`, and treats bare ampersands as JSX child text without changing HTML entity nodes.
 
 Copy the relevant scanner and headers as laid out here. Recompress each generated
 `src/parser.c` with `gzip -n -9 -c`. Run Rulecheck's syntax and reference

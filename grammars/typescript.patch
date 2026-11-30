@@ -1,7 +1,37 @@
 diff --git a/common/define-grammar.js b/common/define-grammar.js
-index efb0b76..059e30a 100644
+index efb0b76..bf0f136 100644
 --- a/common/define-grammar.js
 +++ b/common/define-grammar.js
 @@ -66 +66 @@ module.exports = function defineGrammar(dialect) {
 -      [$.call_expression, $._type_query_call_expression],
 +      [$._type_query_call_expression, $.call_expression],
+@@ -73,0 +74 @@ module.exports = function defineGrammar(dialect) {
++      [$.expression, $._typed_template_call],
+@@ -133,0 +135,4 @@ module.exports = function defineGrammar(dialect) {
++      // Let the internal lexer fall back to a single ampersand in JSX
++      // children. A complete named or numeric entity is a longer token.
++      _jsx_child: ($, original) => choice(original, alias('&', $.jsx_text)),
++
+@@ -174 +179 @@ module.exports = function defineGrammar(dialect) {
+-        prec('call', seq(
++        prec.dynamic(2, prec('call', seq(
+@@ -178 +183 @@ module.exports = function defineGrammar(dialect) {
+-        )),
++        ))),
+@@ -182,0 +188 @@ module.exports = function defineGrammar(dialect) {
++        $._typed_template_call,
+@@ -190,0 +197,14 @@ module.exports = function defineGrammar(dialect) {
++      // A tagged template with type arguments, `sql<{ a: string }>`x``. The callee
++      // is a primary_expression, as for the template above, so a prefix, binary or
++      // update operator in front binds to the whole tagged template, as in tsc
++      // (`await sql<T>`x`` is await (sql<T>`x`)). It conflicts with reducing the
++      // callee to an `expression` for a call or an instantiation. Dynamic
++      // precedence settles the readings that both parse: the template wins over
++      // the comparison `(a < b) > template`, and a plain call outranks the
++      // template reading so `c ? f<R<S>>(d) : e` still reads as a call.
++      _typed_template_call: $ => prec.dynamic(1, seq(
++        field('function', choice($.primary_expression, $.new_expression)),
++        field('type_arguments', $.type_arguments),
++        field('arguments', $.template_string),
++      )),
++
