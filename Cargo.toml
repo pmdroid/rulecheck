@@ -1,6 +1,6 @@
 [package]
 name = "rulecheck"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2024"
 default-run = "rulecheck"
 description = "Deterministic repository checks for TypeScript-authored rules"
