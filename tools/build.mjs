@@ -448,9 +448,21 @@ function checkShape(rule, fail, setNames) {
   if (syntax) {
     expect(rule, "selector", "rule", isObject, "a selector object");
     const selector = rule.selector;
-    fields(selector, "the selector", ["language", "node", "inside", "ignore", "matches", "condition"], ["language", "node"]);
+    fields(selector, "the selector", ["language", "node", "inside", "ignore", "matches", "condition", "reference"], ["language", "node"]);
     expect(selector, "language", "selector", (value) => ["typescript", "rust", "go", "python"].includes(value), '"typescript", "rust", "go" or "python"');
     expect(selector, "node", "selector", (value) => typeof value === "string", "a node kind string");
+    if (Object.hasOwn(selector, "reference")) {
+      expect(selector, "reference", "selector", isObject, "a reference object");
+      const ref = selector.reference;
+      fields(ref, "selector reference", ["kind", "forbid", "message"], ["kind", "forbid"]);
+      expect(ref, "kind", "selector reference", (value) => value === "relative-import", '"relative-import"');
+      for (const name of ["forbid", "message"]) {
+        expect(ref, name, "selector reference", (value) => typeof value === "string", "a string");
+      }
+      if (selector.language !== "typescript" || selector.node !== "string" || Object.hasOwn(selector, "condition")) {
+        fail(selector, "reference", "reference requires TypeScript node string and no condition", "Select TypeScript string nodes.");
+      }
+    }
     if (Object.hasOwn(selector, "condition")) {
       expect(selector, "condition", "selector", isObject, "a node condition object");
       const condition = selector.condition;
