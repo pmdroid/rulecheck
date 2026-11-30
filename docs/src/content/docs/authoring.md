@@ -580,3 +580,24 @@ capture not participating in a match is an error, not an empty comparison
 value. Use `{{` or `}}` for literal braces. Captures and templates are data,
 never regular expressions or code to execute. This assertion checks selected
 entries; use a separate presence check if the mapping itself must exist.
+
+### Static HCL
+
+Set `structure.format: "hcl"` and scope the rule to `.tf` files. A body maps
+attribute names to values. A block of type `resource` with labels
+`storage_bucket` and `logs` is selected at
+`resource → storage_bucket → logs → each sequence`. The sequence holds all
+matching blocks in authored order, even when labels repeat. A key-presence
+assertion on a selected block checks that block, not comments, siblings, or
+nested blocks.
+
+String, boolean and null assertions are typed; numeric comparisons are not
+supported. Literal arrays and static strings (including literal heredocs)
+can be inspected. Function calls, references, object expressions, and
+interpolated templates remain opaque. A direct presence check may see that
+an opaque value exists. A rule that needs to read or traverse that value
+cannot judge the file, but one that does not select or traverse it still
+works. Duplicate attributes and ambiguous block/attribute shapes are
+rejected. Rulecheck never evaluates Terraform, opens references, or renders
+templates. The v1 adapter does not include HCL consistency extraction or
+`.tf.json` files; strict JSON remains a separate format.

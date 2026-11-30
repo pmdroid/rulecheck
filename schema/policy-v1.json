@@ -312,6 +312,7 @@
       "then": { "properties": { "path": { "minItems": 1 } } },
       "oneOf": [
         { "properties": { "format": { "const": "json" } } },
+        { "properties": { "format": { "const": "hcl" }, "assert": { "properties": { "kind": { "not": { "const": "equals-key-template" } } } } } },
         {
           "description": "YAML scalars are untyped text, so assertion values and where equals are strings.",
           "properties": {
@@ -322,7 +323,7 @@
         }
       ],
       "properties": {
-        "format": { "enum": ["yaml", "json"] },
+        "format": { "enum": ["yaml", "json", "hcl"] },
         "path": {
           "type": "array",
           "maxItems": 16,
