@@ -16,6 +16,7 @@ const MAX_ENTRIES: usize = 8 * 1024 * 1024;
 pub const DEFAULT_TEXT_BUDGET_MIB: usize = 64;
 pub const MAX_TEXT_BUDGET_MIB: usize = 1024;
 const MAX_FINDINGS: usize = 10_000;
+const MAX_EVALUATION_ERRORS: usize = 32;
 
 /// One rule's first match in one file, or with all-match mode one of its
 /// matches. The derived order (path, location, rule ID, then byte range) is the
@@ -54,6 +55,24 @@ pub struct Report<'a> {
     pub empty_consistency: Vec<(&'a str, &'a str)>,
     pub missing_anchors: Vec<&'a str>,
     pub partial: Option<Partial<'a>>,
+    pub evaluation: EvaluationErrors<'a>,
+}
+
+/// A bounded sample of evaluation failures and all affected rule IDs.
+#[derive(Default)]
+pub struct EvaluationErrors<'a> {
+    pub diagnostics: Vec<(&'a str, String)>,
+    pub affected: Vec<&'a str>,
+    pub count: usize,
+}
+
+impl<'a> EvaluationErrors<'a> {
+    fn record(&mut self, id: &'a str, message: String) {
+        self.count += 1;
+        if self.diagnostics.len() < MAX_EVALUATION_ERRORS {
+            self.diagnostics.push((id, message));
+        }
+    }
 }
 
 /// Where a scan stopped because the next scoped text file would exceed the
@@ -194,6 +213,8 @@ fn scan<'a, 'p>(
     let mut partial: Option<Partial> = None;
     let mut unevaluated = vec![false; rules.len()];
     let mut anchored = vec![false; rules.len()];
+    let mut failed = vec![false; rules.len()];
+    let mut evaluation = EvaluationErrors::default();
     // A consistency rule's inventory must be the same in a working tree and a
     // commit. The working tree lists only regular files, so a symlink or
     // submodule in the rule's scope is refused in both modes before any read.
@@ -296,9 +317,12 @@ fn scan<'a, 'p>(
             hits[index] += 1;
             if let Some(accumulator) = &mut accumulators[index] {
                 let text = content.as_deref().filter(|_| rule.reads(path));
-                accumulator
-                    .add(path, text)
-                    .map_err(|err| format!("[{}] {err}", rule.id))?;
+                if !failed[index]
+                    && let Err(err) = accumulator.add(path, text)
+                {
+                    failed[index] = true;
+                    evaluation.record(&rule.id, err);
+                }
                 continue;
             }
             let found = match matches {
@@ -322,8 +346,15 @@ fn scan<'a, 'p>(
                     MAX_FINDINGS - findings.len() + 1,
                     &mut trees,
                 ),
-            }
-            .map_err(|err| format!("[{}] {path}: {err}", rule.id))?;
+            };
+            let found = match found {
+                Ok(found) => found,
+                Err(err) => {
+                    failed[index] = true;
+                    evaluation.record(&rule.id, format!("{path}: {err}"));
+                    continue;
+                }
+            };
             for (location, span, message) in found {
                 if findings.len() >= MAX_FINDINGS {
                     return Err(context("more than 10,000 findings; narrow the path scope"));
@@ -350,11 +381,11 @@ fn scan<'a, 'p>(
     let mut empty_consistency = Vec::new();
     // A consistency rule is judged only over its whole inventory: after a
     // budget stop it reports nothing, and a scope with no file cannot be judged.
-    for ((rule, accumulator), skipped) in rules.iter().zip(accumulators).zip(&unevaluated) {
+    for (index, (rule, accumulator)) in rules.iter().zip(accumulators).enumerate() {
         let Some(accumulator) = accumulator else {
             continue;
         };
-        if *skipped {
+        if unevaluated[index] || failed[index] {
             continue;
         }
         let empty = accumulator.empty_scopes();
@@ -393,6 +424,11 @@ fn scan<'a, 'p>(
             .map(|(rule, _)| rule.id.as_str())
             .collect();
     }
+    evaluation.affected = rules
+        .iter()
+        .zip(failed)
+        .filter_map(|(rule, failed)| failed.then_some(rule.id.as_str()))
+        .collect();
     findings.sort_unstable();
     Ok(Report {
         findings,
@@ -400,6 +436,7 @@ fn scan<'a, 'p>(
         empty_consistency,
         missing_anchors,
         partial,
+        evaluation,
     })
 }
 

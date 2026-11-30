@@ -570,11 +570,10 @@ fn json_scopes_are_bounded() {
         ("config/services.json", &many),
     ]);
     let stderr = both_modes(repo.path(), &policy(&services()), 2).1;
-    assert_eq!(
-        stderr,
+    assert!(stderr.starts_with(
         "rulecheck: [services/registered] scope \"registry\" extracted more than 10000 distinct \
 values; narrow its paths or tighten the extract regex\n"
-    );
+    ), "{stderr}");
     // A key longer than 1024 bytes.
     let long = format!("{{\"services\": {{\"{}\": {{}}}}}}", "x".repeat(1025));
     write(repo.path(), "config/services.json", &long);

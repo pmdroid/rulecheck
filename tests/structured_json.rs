@@ -992,3 +992,78 @@ fn builder_reports_json_mistakes_at_their_source() {
         "{stderr}"
     );
 }
+
+#[test]
+fn malformed_files_preserve_independent_findings_without_using_baselines() {
+    let repo = repo();
+    let root = repo.path();
+    let config = rule(
+        "config/require-enabled",
+        json!([{ "key": "enabled" }]),
+        json!({ "kind": "equals", "value": true }),
+    );
+    let policy = policy(&[config]);
+    write(root, "a.json", "{\"enabled\":false}\n");
+    write(root, "b.json", "{\"enabled\":true}\n");
+    write(root, "z.json", "{\"enabled\":false}\n");
+    commit(root);
+
+    let rendered = cli(&["baseline"], &policy, root);
+    assert!(rendered.status.success(), "{rendered:?}");
+    // Record the baseline before introducing the unjudgeable file.
+    write(root, "b.json", "{\"enabled\":\n");
+    let sha = commit(root);
+    fs::write(root.join("baseline.json"), &rendered.stdout).unwrap();
+
+    let schema: Value = serde_json::from_str(include_str!("../schema/result-v1.json")).unwrap();
+    for mode in [vec![], vec!["--commit", sha.as_str()]] {
+        let args = [vec!["check", "--format", "json"], mode.clone()].concat();
+        let result = cli(&args, &policy, root);
+        assert_eq!(result.status.code(), Some(2), "{result:?}");
+        let json: Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(json["outcome"], "error");
+        assert_eq!(json["partial"]["reason"], "evaluation-error");
+        assert_eq!(
+            json["partial"]["unevaluatedRuleIds"],
+            json!(["config/require-enabled"])
+        );
+        assert_eq!(json["findings"][0]["path"], "a.json");
+        assert_eq!(json["findings"][1]["path"], "z.json");
+        assert_eq!(json["findings"].as_array().unwrap().len(), 2);
+        assert_eq!(json["diagnostics"][0]["ruleId"], "config/require-enabled");
+        assert!(
+            json["diagnostics"][0]["message"]
+                .as_str()
+                .unwrap()
+                .contains("b.json")
+        );
+        assert!(common::violations(&schema, &json).is_empty());
+
+        let human = cli(&[vec!["check"], mode].concat(), &policy, root);
+        assert_eq!(human.status.code(), Some(2), "{human:?}");
+        let human = String::from_utf8(human.stdout).unwrap();
+        assert!(human.contains("a.json:") && human.contains("z.json:"));
+    }
+
+    let checked = cli(
+        &["check", "--baseline", "baseline.json", "--format", "json"],
+        &policy,
+        root,
+    );
+    assert_eq!(checked.status.code(), Some(2));
+    let checked: Value = serde_json::from_slice(&checked.stdout).unwrap();
+    assert!(checked.get("baseline").is_none());
+    assert_eq!(checked["findings"].as_array().unwrap().len(), 2);
+
+    let write = cli(
+        &["baseline", "--baseline", "baseline.json", "--write"],
+        &policy,
+        root,
+    );
+    assert_eq!(write.status.code(), Some(2));
+    assert!(write.stdout.is_empty());
+    assert_eq!(
+        fs::read(root.join("baseline.json")).unwrap(),
+        rendered.stdout
+    );
+}
