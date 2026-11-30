@@ -580,3 +580,19 @@ capture not participating in a match is an error, not an empty comparison
 value. Use `{{` or `}}` for literal braces. Captures and templates are data,
 never regular expressions or code to execute. This assertion checks selected
 entries; use a separate presence check if the mapping itself must exist.
+
+### Relative TypeScript imports
+
+Select TypeScript string nodes with
+`reference: { kind: "relative-import", forbid: "src/db/**" }` to prohibit
+references whose repository-relative target matches the glob. The operator
+selects static imports (including TypeScript import-equals), export-from, and the first quoted argument to
+`import()` in TS and TSX, not comments, ordinary strings, or computed
+imports. It decodes literal escapes, resolves slash-separated dot segments
+against the importing file's directory, and reports at the quoted specifier.
+It does not open target files, follow symlinks, resolve packages or aliases,
+guess extensions, or build a dependency graph. Nonrelative specifiers and
+targets outside the repository are out of scope. Optional messages can use
+`{specifier}` and `{target}`. Use `matches: "all"` for baselines and to
+report every prohibited reference. A reference assertion and a node
+`condition` cannot be combined in one selector.
