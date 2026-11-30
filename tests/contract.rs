@@ -578,7 +578,8 @@ fn schema_sdk_and_evaluator_accept_the_same_rule_fields() {
         "structure: Structure;",
         "format: \"yaml\";",
         "format: \"json\";",
-        "export type Structure = YamlStructure | JsonStructure;",
+        "format: \"hcl\";",
+        "export type Structure = YamlStructure | JsonStructure | HclStructure;",
         "export type JsonScalar = string | boolean | null;",
         "{ key: string; equals: JsonScalar; matches?: never }",
         "{ each: \"mapping\" | \"sequence\"; where?: JsonStructureWhere }",
@@ -636,6 +637,31 @@ fn schema_sdk_and_evaluator_accept_the_same_rule_fields() {
         let error = run(cli(&["validate"], &policy(&[extra]), root), 2);
         assert!(error.contains(&format!("unknown field `{key}`")), "{error}");
     }
+    let mut hcl = json!({
+        "id": "config/require-enabled",
+        "kind": "structured",
+        "paths": ["**/*.tf"],
+        "structure": {
+            "format": "hcl",
+            "path": [{ "key": "enabled" }],
+            "assert": { "kind": "equals", "value": true }
+        },
+        "remediation": "Enable the setting.",
+        "fixtures": [{ "path": "main.tf", "content": "enabled = false", "expect": { "line": 1, "column": 11 } }]
+    });
+    let accepted = policy(&[hcl.clone()]);
+    let value: Value = serde_json::from_slice(&accepted).unwrap();
+    assert!(common::violations(&schema, &value).is_empty());
+    assert_eq!(
+        run(cli(&["test"], &accepted, root), 0),
+        "1 fixtures passed\n"
+    );
+    hcl["structure"]["assert"]["value"] = json!(7);
+    let rejected = policy(&[hcl]);
+    let value: Value = serde_json::from_slice(&rejected).unwrap();
+    assert!(!common::violations(&schema, &value).is_empty());
+    run(cli(&["validate"], &rejected, root), 2);
+
     let mut fixture_extra = marker_rule(&["src/**/*.ts"], None);
     fixture_extra["fixtures"][0]["note"] = json!("x");
     let error = run(cli(&["validate"], &policy(&[fixture_extra]), root), 2);

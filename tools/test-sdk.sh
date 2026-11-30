@@ -22,5 +22,6 @@ JS
 git init -q
 mkdir -p .rulecheck/rules
 cp "$root/docs/examples/rules/literal.rule.ts" .rulecheck/rules/
-"$root/node_modules/.bin/tsc" --strict --noEmit --module nodenext .rulecheck/rules/literal.rule.ts
+cp "$root/tests/fixtures/hcl/acl.rule.ts" .rulecheck/rules/
+"$root/node_modules/.bin/tsc" --strict --noEmit --module nodenext .rulecheck/rules/*.rule.ts
 node "$root/tools/build.mjs" --root "$demo" >/dev/null
