@@ -1,0 +1,5 @@
+{
+  "typescript/src/compiler/transformers/utilities.ts": "cannot parse as TypeScript near 806:37; fix the syntax or narrow the path scope",
+  "typescript/src/compiler/types.ts": "cannot parse as TypeScript near 6322:30; fix the syntax or narrow the path scope",
+  "typescript/src/services/exportInfoMap.ts": "cannot parse as TypeScript near 142:38; fix the syntax or narrow the path scope"
+}
