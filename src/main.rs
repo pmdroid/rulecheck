@@ -1,6 +1,7 @@
 mod baseline;
 mod consistency;
 mod dialect;
+mod go_gaijin;
 mod message;
 mod operators;
 mod policy;
@@ -115,6 +116,21 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8> {
         return Err("missing command; run rulecheck help".into());
     };
     let command = command.to_str().ok_or("expected a UTF-8 command")?;
+    if command == syntax::PARSER_WORKER_COMMAND {
+        let backend = args
+            .next()
+            .and_then(|value| value.into_string().ok())
+            .ok_or("missing parser backend")?;
+        let path = args
+            .next()
+            .and_then(|value| value.into_string().ok())
+            .ok_or("missing parser source path")?;
+        if args.next().is_some() {
+            return Err("unexpected parser worker argument".into());
+        }
+        return syntax::parser_worker(&backend, &path);
+    }
+
     let scans = matches!(command, "check" | "baseline");
     let mut root = None;
     let mut commit = None;

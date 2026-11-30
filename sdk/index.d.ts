@@ -4,7 +4,7 @@ export interface Location {
 }
 
 /**
- * Selects nodes of one tree-sitter node kind. "typescript" parses .ts, .mts and .cts files
+ * Selects nodes of one named kind. By default, Tree-sitter provides the nodes. "typescript" parses .ts, .mts and .cts files
  * with the TypeScript grammar and .tsx files with the TSX grammar. "rust" parses .rs files,
  * "go" parses .go files and "python" parses .py and .pyi files with that language's grammar.
  * Names are the grammar's named node kinds and fields, checked when the policy loads. Rust has
@@ -12,6 +12,8 @@ export interface Location {
  */
 export interface Selector {
   language: "typescript" | "rust" | "go" | "python";
+  /** Per-rule parser opt-in. Defaults to "tree-sitter". Other backends are experimental. */
+  backend?: "tree-sitter" | "gaijin" | "oxc" | "ruff";
   /** Named node kind to report, such as "comment". */
   node: string;
   /**
