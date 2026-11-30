@@ -108,7 +108,12 @@
           "type": "object",
           "required": ["finding"],
           "additionalProperties": false,
-          "properties": {
+          "if": { "required": ["reference"] },
+      "then": {
+        "not": { "required": ["condition"] },
+        "properties": { "language": { "const": "typescript" }, "node": { "const": "string" } }
+      },
+      "properties": {
             "finding": {
               "type": "string",
               "maxLength": 2048,
@@ -273,6 +278,14 @@
               "kind": { "enum": ["literal", "regex"] },
               "value": { "type": "string", "minLength": 1, "maxLength": 4096 }
             }
+          }
+        },
+        "reference": {
+          "type": "object", "required": ["kind", "forbid"], "additionalProperties": false,
+          "properties": {
+            "kind": { "const": "relative-import" },
+            "forbid": { "type": "string", "minLength": 1, "maxLength": 256 },
+            "message": { "type": "string", "minLength": 1, "maxLength": 512 }
           }
         },
         "condition": {

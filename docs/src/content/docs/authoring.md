@@ -601,3 +601,19 @@ works. Duplicate attributes and ambiguous block/attribute shapes are
 rejected. Rulecheck never evaluates Terraform, opens references, or renders
 templates. The v1 adapter does not include HCL consistency extraction or
 `.tf.json` files; strict JSON remains a separate format.
+
+### Relative TypeScript imports
+
+Select TypeScript string nodes with
+`reference: { kind: "relative-import", forbid: "src/db/**" }` to prohibit
+references whose repository-relative target matches the glob. The operator
+selects static imports (including TypeScript import-equals), export-from, and the first quoted argument to
+`import()` in TS and TSX, not comments, ordinary strings, or computed
+imports. It decodes literal escapes, resolves slash-separated dot segments
+against the importing file's directory, and reports at the quoted specifier.
+It does not open target files, follow symlinks, resolve packages or aliases,
+guess extensions, or build a dependency graph. Nonrelative specifiers and
+targets outside the repository are out of scope. Optional messages can use
+`{specifier}` and `{target}`. Use `matches: "all"` for baselines and to
+report every prohibited reference. A reference assertion and a node
+`condition` cannot be combined in one selector.

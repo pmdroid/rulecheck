@@ -29,6 +29,8 @@ pub struct Selector {
     matches: Option<Counting>,
     #[serde(default, deserialize_with = "crate::policy::present")]
     condition: Option<NodeCondition>,
+    #[serde(default, deserialize_with = "crate::policy::present")]
+    reference: Option<Reference>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -152,6 +154,7 @@ pub struct SyntaxMatcher {
     dialect_note: Option<String>,
     counted: bool,
     condition: Option<Box<CompiledCondition>>,
+    reference: Option<Box<CompiledReference>>,
 }
 
 enum Filter {
@@ -242,6 +245,16 @@ impl Selector {
             }
         };
 
+        let reference = self.reference.map(|r| -> Result<_> {
+            let Reference::RelativeImport { forbid, message } = r;
+            if !matches!(self.language, LanguageName::Typescript) || self.node != "string" || self.condition.is_some() {
+                return Err("selector reference requires TypeScript node string and cannot be combined with condition".into());
+            }
+            Ok(Box::new(CompiledReference {
+                target: crate::policy::globs("reference.forbid", &[forbid])?,
+                check: Check::new(message.as_deref(), &["specifier", "target"])?
+            }))
+        }).transpose()?;
         let condition = if let Some(mut condition) = self.condition {
             let check_field = |name: &str| {
                 if grammars
@@ -311,6 +324,7 @@ impl Selector {
             dialect_note,
             counted: matches!(self.matches, Some(Counting::All)),
             condition,
+            reference,
         })
     }
 }
@@ -398,6 +412,7 @@ impl SyntaxMatcher {
         // its node lies inside a selected ancestor field, so a node's
         // ancestors are never walked again and deep trees stay linear.
         let mut cursor = root.walk();
+        let source_path = path;
         let mut path = vec![self.frame(root, self.inside.is_none())];
         loop {
             let node = cursor.node();
@@ -410,9 +425,12 @@ impl SyntaxMatcher {
                 let span = span(node);
                 // Preorder visits a same-range node right after its ancestor
                 // or after other same-range nodes, so the last one suffices.
-                let hit = match &self.condition {
-                    Some(condition) => condition.judge(node, content, &mut visits)?,
-                    None => Some(span.into()),
+                let hit = if let Some(reference) = &self.reference {
+                    reference.judge(node, content, source_path)?
+                } else if let Some(condition) = &self.condition {
+                    condition.judge(node, content, &mut visits)?
+                } else {
+                    Some(span.into())
                 };
                 if let Some(hit) = hit
                     && found.last().is_none_or(|prior| prior.span != hit.span)
@@ -1108,4 +1126,149 @@ fn heredoc_delimited(node: Node, content: &str) -> Result<()> {
 pub fn inside(ranges: &[Span], span: Span) -> bool {
     let after = ranges.partition_point(|range| range.start <= span.start);
     after > 0 && span.end <= ranges[after - 1].end
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+enum Reference {
+    RelativeImport {
+        forbid: String,
+        #[serde(default, deserialize_with = "crate::policy::present")]
+        message: Option<String>,
+    },
+}
+
+struct CompiledReference {
+    target: globset::GlobSet,
+    check: Check,
+}
+
+impl CompiledReference {
+    fn judge(&self, node: Node, content: &str, path: &str) -> Result<Option<Hit>> {
+        let Some(parent) = node.parent() else {
+            return Ok(None);
+        };
+        let is_reference = match parent.kind() {
+            "import_statement" | "export_statement" | "import_require_clause" => {
+                parent.child_by_field_name("source") == Some(node)
+            }
+            "arguments" => parent.parent().is_some_and(|call| {
+                call.kind() == "call_expression"
+                    && call
+                        .child_by_field_name("function")
+                        .is_some_and(|n| n.kind() == "import")
+                    && parent
+                        .named_children(&mut parent.walk())
+                        .find(|n| !n.is_extra())
+                        == Some(node)
+            }),
+            _ => false,
+        };
+        if !is_reference {
+            return Ok(None);
+        }
+        let raw = &content[node.start_byte() + 1..node.end_byte() - 1];
+        let specifier = decode_specifier(raw)?;
+        if !matches!(specifier.as_str(), "." | "..")
+            && !specifier.starts_with("./")
+            && !specifier.starts_with("../")
+        {
+            return Ok(None);
+        }
+        if specifier.chars().any(|c| c == '\\' || c.is_control()) {
+            return Err("relative module specifier has a backslash or control character".into());
+        }
+        let mut parts: Vec<_> = path.split('/').collect();
+        parts.pop();
+        for part in specifier.split('/') {
+            match part {
+                "" | "." => {}
+                ".." if parts.pop().is_none() => return Ok(None),
+                ".." => {}
+                part => parts.push(part),
+            }
+        }
+        let target = parts.join("/");
+        self.check.judge(
+            span(node),
+            |name| match name {
+                "specifier" => Some(specifier.as_str()),
+                "target" => Some(target.as_str()),
+                _ => None,
+            },
+            || Ok(!self.target.is_match(&target)),
+        )
+    }
+}
+
+fn decode_specifier(text: &str) -> Result<String> {
+    if !text.contains('\\') {
+        return Ok(text.to_owned());
+    }
+    let invalid = || "cannot decode the TypeScript module specifier".to_string();
+    let mut chars = text.chars().peekable();
+    let mut out = Vec::new();
+    while let Some(mut c) = chars.next() {
+        if c == '\\' {
+            c = match chars.next().ok_or_else(invalid)? {
+                '\r' => {
+                    if chars.peek() == Some(&'\n') {
+                        chars.next();
+                    }
+                    continue;
+                }
+                '\n' | '\u{2028}' | '\u{2029}' => continue,
+                'b' => '\u{8}',
+                'f' => '\u{c}',
+                'n' => '\n',
+                'r' => '\r',
+                't' => '\t',
+                'v' => '\u{b}',
+                '0' if !chars.peek().is_some_and(char::is_ascii_digit) => '\0',
+                escape @ ('x' | 'u') => {
+                    if escape == 'u' && chars.peek() == Some(&'{') {
+                        chars.next();
+                        let mut value = 0u32;
+                        let mut digits = 0;
+                        loop {
+                            let c = chars.next().ok_or_else(invalid)?;
+                            if c == '}' {
+                                break;
+                            }
+                            let digit = c.to_digit(16).ok_or_else(invalid)?;
+                            value = value
+                                .checked_mul(16)
+                                .and_then(|v| v.checked_add(digit))
+                                .ok_or_else(invalid)?;
+                            digits += 1;
+                        }
+                        if digits == 0 || value > 0x10ffff {
+                            return Err(invalid());
+                        }
+                        if let Ok(unit) = u16::try_from(value) {
+                            out.push(unit);
+                        } else {
+                            let c = char::from_u32(value).ok_or_else(invalid)?;
+                            out.extend_from_slice(c.encode_utf16(&mut [0; 2]));
+                        }
+                    } else {
+                        let mut value = 0u16;
+                        for _ in 0..if escape == 'x' { 2 } else { 4 } {
+                            value = value * 16
+                                + chars
+                                    .next()
+                                    .and_then(|c| c.to_digit(16))
+                                    .ok_or_else(invalid)? as u16;
+                        }
+                        out.push(value);
+                    }
+                    continue;
+                }
+                '0'..='9' => return Err(invalid()),
+                other => other,
+            };
+        }
+        out.extend_from_slice(c.encode_utf16(&mut [0; 2]));
+    }
+    String::from_utf16(&out).map_err(|_| invalid())
 }

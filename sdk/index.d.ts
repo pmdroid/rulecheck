@@ -29,6 +29,8 @@ export interface Selector {
    * and cannot be counted or recorded in a baseline.
    */
   matches?: "all";
+  /** Check a quoted TypeScript module specifier against a repository-relative target glob. */
+  reference?: { kind: "relative-import"; forbid: string; message?: string };
   /** If a selected node contains `when`, require a matching descendant in that same scope. */
   condition?: {
     when: NodeFieldTest;
