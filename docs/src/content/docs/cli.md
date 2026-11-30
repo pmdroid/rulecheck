@@ -335,3 +335,22 @@ node tools/build.mjs --root /path/to/checkout |
 ```
 
 The shadow CI workflow uses this pipeline with separately pinned tools. CI runs this example from the checkout, and the install examples on this site against `rulecheck` installed by Cargo and from each release archive, on Linux and macOS (`tests/installed-docs.test.mjs`).
+
+### Changed-line checks
+
+Use `rulecheck check --commit HEAD_SHA --changed-since BASE_SHA` to report only
+findings whose authored spans intersect added or modified lines in the head
+commit. Use full commit SHAs for both. A pre-existing finding on an edited
+line is still reported; merely shifting the same unchanged text to another
+line is not a finding. Deleted lines have no head finding. Renames count as
+a deletion and an addition; a path-only finding is eligible if its path changed.
+
+This mode counts all findings before filtering. Syntax rules must opt in via
+`selector.matches: "all"`. You cannot combine it with a count baseline. An
+incomplete scan or diff still exits 2, never a clean result. When the diff
+succeeds, any verified partial findings are filtered to changed lines too.
+Narrow the selected
+rules if more than 512 changed files have findings or the diff exceeds the
+8 MiB output budget. JSON records the base in `source.changedSince`. The mode
+compares findings, not policy changes; use a trusted policy check when reviewing
+changes to Rulecheck's rules themselves.

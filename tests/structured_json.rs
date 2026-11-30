@@ -1006,16 +1006,39 @@ fn malformed_files_preserve_independent_findings_without_using_baselines() {
     write(root, "a.json", "{\"enabled\":false}\n");
     write(root, "b.json", "{\"enabled\":true}\n");
     write(root, "z.json", "{\"enabled\":false}\n");
-    commit(root);
+    let base = commit(root);
 
     let rendered = cli(&["baseline"], &policy, root);
     assert!(rendered.status.success(), "{rendered:?}");
     // Record the baseline before introducing the unjudgeable file.
     write(root, "b.json", "{\"enabled\":\n");
+    write(root, "z.json", "{\"enabled\":false,\"note\":1}\n");
     let sha = commit(root);
     fs::write(root.join("baseline.json"), &rendered.stdout).unwrap();
 
     let schema: Value = serde_json::from_str(include_str!("../schema/result-v1.json")).unwrap();
+    let changed = cli(
+        &[
+            "check",
+            "--commit",
+            &sha,
+            "--changed-since",
+            &base,
+            "--format",
+            "json",
+        ],
+        &policy,
+        root,
+    );
+    assert_eq!(changed.status.code(), Some(2), "{changed:?}");
+    let filtered: Value = serde_json::from_slice(&changed.stdout).unwrap();
+    assert!(common::violations(&schema, &filtered).is_empty());
+    assert_eq!(filtered["source"]["changedSince"], base);
+    assert_eq!(filtered["partial"]["reason"], "evaluation-error");
+    let findings = filtered["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0]["path"], "z.json");
+
     for mode in [vec![], vec!["--commit", sha.as_str()]] {
         let args = [vec!["check", "--format", "json"], mode.clone()].concat();
         let result = cli(&args, &policy, root);

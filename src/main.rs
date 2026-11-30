@@ -1,4 +1,5 @@
 mod baseline;
+mod changed;
 mod consistency;
 mod dialect;
 mod message;
@@ -37,7 +38,7 @@ rulecheck: deterministic repository checks
   rulecheck test [--id-prefix PREFIX] [--strict-fixtures]
                                             Check exact fixture expectations
   rulecheck check [--root DIR] [--commit SHA | --untracked] [--id-prefix PREFIX] [--all-matches]
-                  [--text-budget MIB] [--baseline FILE [--strict-baseline]] [--format human|json]
+                  [--text-budget MIB] [--baseline FILE [--strict-baseline]] [--changed-since SHA] [--format human|json]
                                             Scan a checkout or exact Git commit
   rulecheck baseline [--root DIR] [--commit SHA | --untracked] [--id-prefix PREFIX]
                   [--text-budget MIB] [--baseline FILE [--write]]
@@ -98,6 +99,7 @@ fn main() -> ExitCode {
 struct Options {
     root: PathBuf,
     commit: Option<String>,
+    changed_since: Option<String>,
     untracked: bool,
     matches: Matches,
     budget: Option<usize>,
@@ -118,6 +120,7 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8> {
     let scans = matches!(command, "check" | "baseline");
     let mut root = None;
     let mut commit = None;
+    let mut changed_since = None;
     let mut prefix = None;
     let mut format = None;
     let mut untracked = false;
@@ -143,6 +146,17 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8> {
                                 && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
                         })
                         .ok_or(COMMIT_HINT)?,
+                );
+            }
+            Some("--changed-since") if command == "check" && changed_since.is_none() => {
+                changed_since = Some(
+                    args.next()
+                        .and_then(|value| value.into_string().ok())
+                        .filter(|sha| {
+                            matches!(sha.len(), 40 | 64)
+                                && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+                        })
+                        .ok_or("--changed-since requires a full base commit SHA")?,
                 );
             }
             Some("--untracked") if scans && !untracked => untracked = true,
@@ -195,6 +209,11 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8> {
     if untracked && commit.is_some() {
         return Err(UNTRACKED_COMMIT.into());
     }
+    if changed_since.is_some() && (commit.is_none() || baseline.is_some()) {
+        return Err(
+            "--changed-since requires --commit and cannot be combined with --baseline".into(),
+        );
+    }
     if strict_baseline && baseline.is_none() {
         return Err("--strict-baseline requires --baseline FILE".into());
     }
@@ -204,6 +223,7 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8> {
     let options = Options {
         root: root.unwrap_or_else(|| PathBuf::from(".")),
         commit,
+        changed_since,
         untracked,
         matches,
         budget,
@@ -403,7 +423,7 @@ fn check(options: &Options) -> Result<u8> {
     };
     let baseline_input =
         baseline_bytes.map(|bytes| bytes.and_then(|bytes| baseline::parse(&bytes)));
-    let matches = if options.baseline.is_some() {
+    let matches = if options.baseline.is_some() || options.changed_since.is_some() {
         Matches::All
     } else {
         options.matches
@@ -413,10 +433,20 @@ fn check(options: &Options) -> Result<u8> {
         .map_err(Clone::clone)
         .and_then(|selected| {
             let baseline = baseline_input.transpose()?;
-            if matches == Matches::All && baseline.is_none() {
+            if options.changed_since.is_some() {
+                if let Some(rule) = selected.iter().find(|rule| rule.matcher.uncounted_syntax()) {
+                    return Err(format!(
+                        "[{}] --changed-since requires selector matches: \"all\"",
+                        rule.id
+                    ));
+                }
+            } else if matches == Matches::All && baseline.is_none() {
                 all_matches_supported(selected)?;
             }
-            let report = scan(options, selected, matches)?;
+            let mut report = scan(options, selected, matches)?;
+            if let (Some(base), Some(head)) = (options.changed_since.as_deref(), commit) {
+                changed::retain(&options.root, base, head, &mut report.findings)?;
+            }
             let comparison = match (&baseline, &report.partial) {
                 (Some(baseline), None) if report.evaluation.count == 0 => Some(baseline::compare(
                     baseline,
@@ -619,6 +649,9 @@ fn check(options: &Options) -> Result<u8> {
         "commit": commit,
     });
     // Present only when requested, so default results keep their v1 shape.
+    if let Some(base) = &options.changed_since {
+        source["changedSince"] = json!(base);
+    }
     if options.untracked {
         source["untracked"] = json!(true);
     }
