@@ -98,6 +98,7 @@ const value = "../../db/query";
 import(name, "../../db/not-the-specifier");
 import("../../../../src/db/outside");
 import Legacy = require("../../db/legacy");
+const typed = load<typeof import("../../db/typed")>();
 "#;
     fs::write(root.join("src/ui/deep/view.tsx"), text).unwrap();
     let head = commit(root);
@@ -117,7 +118,7 @@ import Legacy = require("../../db/legacy");
         run_check(&["--commit", &head])["findings"]
     );
     let hits = work["findings"].as_array().unwrap();
-    assert_eq!(hits.len(), 5, "{hits:?}");
+    assert_eq!(hits.len(), 6, "{hits:?}");
     assert_eq!(hits[0]["column"], 19);
     assert_eq!(hits[1]["column"], 15);
     assert_eq!(hits[2]["line"], 3);
@@ -127,7 +128,7 @@ import Legacy = require("../../db/legacy");
     );
     for (hit, target) in hits
         .iter()
-        .zip(["query", "types", "lazy", "unicode", "legacy"])
+        .zip(["query", "types", "lazy", "unicode", "legacy", "typed"])
     {
         let start = hit["byteStart"].as_u64().unwrap() as usize;
         let end = hit["byteEnd"].as_u64().unwrap() as usize;

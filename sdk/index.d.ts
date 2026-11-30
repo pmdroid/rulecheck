@@ -181,7 +181,7 @@ export type JsonStructureAssert =
   | { kind: "not-matches"; pattern: string }
   | { kind: "exact-keys"; keys: readonly string[] }
   | { kind: "contains"; value: JsonScalar }
-  | { kind: "equals-key-template"; keyPattern: string; valueTemplate: string; message?: string };
+  | { kind: "equals-key-template"; keyPattern: string; valueTemplate: string; valuePath?: readonly StructureRelativeSegment[]; requireMatch?: boolean; message?: string };
 
 /**
  * Reads .yml and .yaml files as YAML without executing or expanding anything. A file that

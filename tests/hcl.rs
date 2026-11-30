@@ -152,3 +152,55 @@ resource "storage_bucket" "s" { acl = "private" }
         );
     }
 }
+
+#[test]
+fn maps_literal_object_keys_without_evaluating_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git(root, &["init", "-q"]);
+    fs::create_dir_all(root.join(".rulecheck/rules")).unwrap();
+    fs::write(
+        root.join(".rulecheck/rules/tags.rule.ts"),
+        r#"
+import { defineRule } from "@pmdroid/rulecheck";
+export default defineRule({
+  id: "config/owner", kind: "structured", paths: ["*.tf"],
+  structure: { format: "hcl", path: [{key: "tags"}], assert: {kind: "has-key", key: "owner"} },
+  remediation: "Declare the owner.",
+  fixtures: [{path: "main.tf", content: 'tags = {"owner" = var.owner, env = "prod"}', expect: null},
+    {path: "main.tf", content: 'tags = {env = "prod"}', expect: {line: 1, column: 1}}],
+});
+"#,
+    )
+    .unwrap();
+    let path = root.join("main.tf");
+    fs::write(&path, "tags = {\"owner\" = var.owner, env = \"stage\"}\n").unwrap();
+    let head = commit(root);
+    check_policy(root);
+    cli(root, &["test", "--strict-fixtures"], 0);
+    cli(root, &["check", "--commit", &head], 0);
+    for (content, code, fragment) in [
+        ("tags = { env = \"prod\" }\n", 1, "main.tf:1:1:"),
+        (
+            "tags = { owner = \"a\", \"owner\" = \"b\" }\n",
+            2,
+            "duplicate HCL key",
+        ),
+        (
+            "tags = { owner = \"a\", owner = \"b\" }\n",
+            2,
+            "redefined object key",
+        ),
+        ("tags = { (var.key) = \"team\" }\n", 2, "computed key"),
+    ] {
+        fs::write(&path, content).unwrap();
+        let result = cli(root, &["check", "--format", "json"], code);
+        let json = String::from_utf8(result.stdout).unwrap();
+        if code == 1 {
+            let json: Value = serde_json::from_str(&json).unwrap();
+            assert_eq!(json["findings"][0]["column"], 1, "{fragment}: {json}");
+        } else {
+            assert!(json.contains(fragment), "{json}");
+        }
+    }
+}

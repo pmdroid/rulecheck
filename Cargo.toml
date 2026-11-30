@@ -1,6 +1,6 @@
 [package]
 name = "rulecheck"
-version = "0.1.4"
+version = "0.1.5"
 edition = "2024"
 default-run = "rulecheck"
 description = "Deterministic repository checks for TypeScript-authored rules"
@@ -34,9 +34,12 @@ sha2 = "0.10"
 # Parser and grammar are pinned exactly: a grammar change can move syntax findings.
 tree-sitter = "=0.27.2"
 tree-sitter-bash = "=0.25.1"
-tree-sitter-go = "=0.25.0"
 tree-sitter-python = "=0.25.0"
 tree-sitter-rust = "=0.24.2"
-tree-sitter-typescript = "=0.23.2"
+tree-sitter-language = "=0.1.9"
 
 tempfile = "3"
+
+[build-dependencies]
+cc = "1"
+flate2 = "1"

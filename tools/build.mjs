@@ -407,11 +407,11 @@ function checkShape(rule, fail, setNames) {
     const assert = structure.assert;
     const kinds = {
       present: [], absent: [], equals: ["value"], "not-equals": ["value"], "has-key": ["key"],
-      "has-path": ["path"], matches: ["pattern"], "not-matches": ["pattern"], "exact-keys": ["keys"], contains: ["value"], ...(structure.format === "json" ? { "equals-key-template": ["keyPattern", "valueTemplate", "message"] } : {}),
+      "has-path": ["path"], matches: ["pattern"], "not-matches": ["pattern"], "exact-keys": ["keys"], contains: ["value"], ...(structure.format === "json" ? { "equals-key-template": ["keyPattern", "valueTemplate", "message", "valuePath", "requireMatch"] } : {}),
     };
     expect(assert, "kind", "structure assert", (value) => Object.hasOwn(kinds, value),
       '"present", "absent", "equals", "not-equals", "has-key", "has-path", "matches", "not-matches", "exact-keys" or "contains" (JSON also supports "equals-key-template")');
-    fields(assert, "the structure assert", ["kind", ...(kinds[assert.kind] ?? [])], ["kind", ...(kinds[assert.kind] ?? []).filter((key) => key !== "message")]);
+    fields(assert, "the structure assert", ["kind", ...(kinds[assert.kind] ?? [])], ["kind", ...(kinds[assert.kind] ?? []).filter((key) => !["message", "valuePath", "requireMatch"].includes(key))]);
     for (const name of ["keyPattern", "valueTemplate", "message"]) {
       expect(assert, name, "structure assert", (value) => typeof value === "string", "a string");
     }
@@ -419,9 +419,12 @@ function checkShape(rule, fail, setNames) {
     expect(assert, "key", "structure assert", (value) => typeof value === "string", "a string");
     expect(assert, "pattern", "structure assert", (value) => typeof value === "string", "a regex string");
     expect(assert, "keys", "structure assert", isStrings, "an array of strings");
-    expect(assert, "path", "structure assert", (value) => Array.isArray(value), "an array of key or index segments");
-    for (const [index, segment] of (Array.isArray(assert.path) ? assert.path : []).entries()) {
-      const label = `has-path segment ${index + 1}`;
+    expect(assert, "requireMatch", "structure assert", (value) => typeof value === "boolean", "a boolean");
+    expect(assert, "path", "structure assert", Array.isArray, "an array of key or index segments");
+    expect(assert, "valuePath", "structure assert", (value) => Array.isArray(value) && value.length >= 1 && value.length <= 16, "an array of 1 to 16 key or index segments");
+    const relativePath = assert.kind === "equals-key-template" ? assert.valuePath : assert.path;
+    for (const [index, segment] of (Array.isArray(relativePath) ? relativePath : []).entries()) {
+      const label = `${assert.kind === "equals-key-template" ? "valuePath" : "has-path"} segment ${index + 1}`;
       if (!isObject(segment) || Object.keys(segment).length !== 1) {
         fail(assert.path, index, `${label} must be an object with exactly one of key or index`,
           'Write { key: "with" } or { index: 0 }.');
