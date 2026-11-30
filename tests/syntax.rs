@@ -901,3 +901,58 @@ fn go_126_new_expression_does_not_hide_findings() {
     let out: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(out["findings"][0]["line"], 3);
 }
+
+#[test]
+fn typescript_and_tsx_modern_syntax_preserve_later_findings() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git(root, &["init", "-q"]);
+    let rule = policy(&[json!({
+        "id": "source/no-debugger", "kind": "syntax", "paths": ["src/**"],
+        "selector": { "language": "typescript", "node": "debugger_statement", "matches": "all" },
+        "remediation": "Remove the debugger statement.",
+        "fixtures": [{ "path": "src/example.ts", "content": "debugger;\n", "expect": { "line": 1, "column": 1 } }]
+    })]);
+    let sources = [
+        ("src/comparison.ts", "const order = a < b > c;\n"),
+        (
+            "src/generic.ts",
+            "const rows = await sql<{ id: string }[]>`select 1`;\n",
+        ),
+        (
+            "src/entity.tsx",
+            "export const Label = () => <p>Keys & tokens &amp; &#x26; &</p>;\n",
+        ),
+        (
+            "src/generic.tsx",
+            "const rows = client.sql<Row[]>`select ${id}`;\n",
+        ),
+    ];
+    for (path, source) in sources {
+        write(root, path, source);
+    }
+    commit(root);
+    run(cli(&["check"], &rule, root), 0);
+    for (path, source) in sources {
+        write(root, path, &format!("{source}debugger;\n"));
+    }
+    let head = commit(root);
+    let args = ["check", "--all-matches", "--format", "json"];
+    let worktree = findings(&run(cli(&args, &rule, root), 1));
+    let committed = findings(&run(
+        cli(&[&args[..], &["--commit", &head]].concat(), &rule, root),
+        1,
+    ));
+    assert_eq!(worktree, committed);
+    assert_eq!(worktree.len(), sources.len());
+    for (path, source) in sources {
+        assert!(worktree.contains(&(
+            "source/no-debugger".into(),
+            path.into(),
+            2,
+            1,
+            source.len() as u64,
+            source.len() as u64 + 9,
+        )));
+    }
+}
