@@ -941,7 +941,7 @@ fn builder_reports_json_mistakes_at_their_source() {
         (
             "format: \"json\"",
             "format: \"toml\"",
-            "structure format must be \"yaml\" or \"json\"",
+            "structure format must be \"yaml\", \"json\" or \"hcl\"",
         ),
         (
             "format: \"json\"",
