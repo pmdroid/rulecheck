@@ -315,6 +315,17 @@ pub fn valid_rule_id(id: &str) -> bool {
 fn matcher_digest(rule: &Value) -> String {
     let mut semantics = serde_json::Map::new();
     semantics.insert("counting".into(), Value::from(1));
+    // Retiring the previous grammars changes the interpretation of selectors
+    // and lexical contexts. Never apply a pre-cutover count allowance to them.
+    let parser_language = rule
+        .get("selector")
+        .or_else(|| rule.get("ignoreInside"))
+        .and_then(|value| value.get("language"))
+        .and_then(Value::as_str);
+    if matches!(parser_language, Some("typescript" | "python" | "go")) {
+        semantics.insert("syntax_parser_revision".into(), Value::from(2));
+    }
+
     for key in [
         "kind",
         "pattern",

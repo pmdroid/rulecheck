@@ -96,7 +96,7 @@ export default defineRule({
 });
 ```
 
-The filter applies to each match, not to the file. A skipped match never hides a later one, in the default first-match check, with `--all-matches` and in fixtures. `language` is `"typescript"`, `"bash"`, `"go"` or `"python"`. With `"typescript"`, `.ts`, `.mts` and `.cts` files parse with the TypeScript grammar and `.tsx` files with the TSX grammar. With `"bash"`, `.sh` and `.bash` files parse with the pinned Bash grammar; see [Shell scripts](#shell-scripts) below. With `"go"`, `.go` files parse with the pinned Go grammar, and with `"python"`, `.py` and `.pyi` files parse with tree-sitter-python 0.25.0, the same grammars as syntax rules; see [Go and Python](#go-and-python) below. `contexts` lists `"comment"`, `"string"` or both, each once. A string context is a quoted string or the literal text of a template string, not a `${...}` substitution. With `requires`, only the `pattern` matches are filtered.
+The filter applies to each match, not to the file. A skipped match never hides a later one, in the default first-match check, with `--all-matches` and in fixtures. `language` is `"typescript"`, `"bash"`, `"go"` or `"python"`. With `"typescript"`, Oxc parses `.ts`, `.mts`, `.cts` and `.tsx` files. With `"bash"`, `.sh` and `.bash` files parse with the pinned Bash grammar; see [Shell scripts](#shell-scripts) below. With `"go"`, `.go` files parse with the pinned Go grammar, and with `"python"`, `.py` and `.pyi` files parse with Ruff, the same parsers as syntax rules; see [Go and Python](#go-and-python) below. `contexts` lists `"comment"`, `"string"` or both, each once. A string context is a quoted string or the literal text of a template string, not a `${...}` substitution. With `requires`, only the `pattern` matches are filtered.
 
 The file is parsed only when the pattern matches in it. If it can't be classified, because it doesn't parse or the grammar doesn't cover its extension, `check` exits 2 and `test` reports the fixture as one that cannot be judged. Rulecheck never guesses whether such a match counts. Narrow `paths` to the files the grammar covers. Only text rules take `ignoreInside`. The builder rejects it on syntax and forbidden-path rules, and the baseline `matcher` digest includes it. Rulecheck releases from before `ignoreInside` reject a policy that uses it as an unknown field (exit 2), so update every evaluator that checks the repository, including the trusted base tools in CI, before you use it. The [cookbook recipe](../cookbook/#skip-matches-in-comments-and-strings) runs it.
 
@@ -330,46 +330,37 @@ selector: {
 }
 ```
 
-- `language` is `"typescript"`, `"rust"`, `"go"` or `"python"`. With `"typescript"`, files ending in `.ts`, `.mts` or `.cts` are parsed with the TypeScript grammar and `.tsx` files with the TSX grammar. With `"rust"`, files ending in `.rs` are parsed with the Rust grammar, with `"go"` files ending in `.go` with the Go grammar, and with `"python"` files ending in `.py` or `.pyi` with the Python grammar. Any other file in scope can't be judged, so scope syntax rules to the language's extensions. One rule has one language; write a rule per language.
-- `node` is a named node kind from the grammar, such as `comment`, `non_null_expression` or `call_expression` in TypeScript, or `line_comment`, `block_comment` or `unsafe_block` in Rust. The Rust grammar has no single comment kind: `line_comment` covers `//`, `///` and `//!`, and `block_comment` covers `/* */`, so a rule for both needs two rules with the same `inside`. Go and Python each have one `comment` kind; Go's covers both `//` and `/* */`.
+- `language` is `"typescript"`, `"rust"`, `"go"` or `"python"`. Scope each rule to its language's file extensions: `.ts`, `.mts`, `.cts`, `.tsx`; `.rs`; `.go`; or `.py` and `.pyi`, respectively. Any other file in scope cannot be judged.
+- `node` is a named kind. For example, TypeScript supports `comment`, `non_null_expression` and `call_expression`. Rust has separate `line_comment` and `block_comment` nodes; Go and Python each have one `comment` kind.
 - `inside` is optional. It keeps a node only when one of its ancestors has a kind in `kinds` (1 to 16 entries). With `field`, the node must also lie within that ancestor's `field` child. For example, `body` selects the function body and leaves out the parameters and return type. In Python, a comment before a function's first statement belongs to `function_definition`, not its `body`, so a Python rule that should see it omits `field`.
 - `ignore` is optional. It drops a node whose source text contains a `literal` or matches a Rust `regex` (1 to 16 filters, each 1 to 4096 bytes). A dropped node doesn't hide a later one, so the next selected node is reported.
 - `matches` is optional, and its only value is `"all"`. It opts the rule in to counting: `check --all-matches`, [baselines](../baselines/) and `expectAll` fixtures see every selected node. Without it, the rule can't be counted. See [counting syntax nodes](#counting-syntax-nodes).
 
-Node kinds and fields are the grammar's own names, and the evaluator checks them against the language's grammars when it loads the policy: both TypeScript and TSX for `"typescript"`, and the one grammar for `"rust"`, `"go"` or `"python"`. An unknown name, one that only TSX has, such as `jsx_element`, or one from the other language, such as `comment` in a Rust rule, exits 2 and names the rule. Rulecheck pins its parser and language grammars exactly, because a grammar update can change which nodes a selector picks. A file in scope that doesn't parse without errors can't be judged: `check` exits 2 and names the file and position, and `test` reports that fixture as one that cannot be judged and exits 1. Files are read up to 1 MiB, and matching walks the tree once, so deep nesting doesn't make a check slow. Without `matches: "all"`, syntax rules report the first selected node only, and `check --all-matches` refuses them.
+Node kinds and fields are validated before scanning. If Rulecheck cannot parse an in-scope file or support the selector, the check exits 2 rather than reporting a clean result. Files are read up to 1 MiB. Without `matches: "all"`, a syntax rule reports the first selected node only and cannot be counted by `check --all-matches`.
 
-### Opt in to a different syntax parser
+### Parsers and migration from 0.1.x
 
-Existing syntax rules use their original Tree-sitter grammar. Set `selector.backend`
-on an individual rule to try one of the experimental parsers:
+Each language has one parser for both syntax rules and text context filtering:
 
-| `language` | `backend` | Available selectors |
+| Language | Parser | Optional `selector.backend` assertion |
 | --- | --- | --- |
-| `typescript` | `oxc` | `program`, `comment`, `function_declaration`, `function_expression`, `arrow_function`, `statement_block`, `import_statement`, `import_expression`, `export_statement`, `call_expression`, `string`; fields `body` and `source` where present |
-| `python` | `ruff` | `module`, `function_definition`, `comment`; no named fields |
-| `go` | `gaijin` | [Gaijin's own Go grammar node kinds and fields](https://github.com/GaijinEntertainment/tree-sitter-golang/blob/v1.27.1/src/node-types.json) |
+| TypeScript / TSX | Oxc | `oxc` |
+| Python | Ruff | `ruff` |
+| Go | Gaijin Tree-sitter grammar | `gaijin` |
+| Rust | Tree-sitter for Rust | `tree-sitter` |
 
-```ts
-selector: {
-  language: "typescript",
-  backend: "oxc",
-  node: "comment",
-  inside: { kinds: ["function_declaration"], field: "body" },
-  matches: "all",
-},
-```
+Bash text context rules still use Tree-sitter for Bash. Remove an explicit
+`backend: "tree-sitter"` on TypeScript, Python, or Go rules, or replace it with
+the supported backend. The cutover preserves tested selectors and Go aliases
+such as `func_literal`, `argument_list`, `inc_statement` and `dec_statement`,
+but it does not emulate every node in the retired grammars. Unrecognized
+selector kinds and fields fail validation. In Go, `type_arguments` is rejected
+rather than silently missing generic calls that Gaijin represents differently.
 
-The parsers are bundled natively; **changing backend changes what your
-selector means**. Gaijin names function literals `function_literal`, not
-`func_literal`, and can represent `f[T](x)` with an index expression
-rather than a type-argument node. Run your rule fixtures and compare the
-findings before opting an existing rule in. Re-record that rule's baseline:
-the parser choice is part of its matcher digest. Selecting a backend with
-the wrong language or using an unsupported kind or field fails policy
-validation; a parser diagnostic fails the check rather than falling back.
-Experimental backends support `inside`, `ignore`, and `matches`, not
-`condition` or `reference`. Text rules' `ignoreInside` keeps its
-existing parser. There is no repository-wide switch.
+Run `rulecheck test --strict-fixtures`, compare all findings to your approved
+revision, then regenerate baselines for affected syntax and `ignoreInside`
+rules. Pre-cutover matcher digests are intentionally not reused. Exact parser
+failures are errors, not clean scans.
 
 ### Counting syntax nodes
 

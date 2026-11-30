@@ -1,6 +1,7 @@
 mod baseline;
 mod consistency;
 mod dialect;
+mod go_compat;
 mod go_gaijin;
 mod message;
 mod operators;

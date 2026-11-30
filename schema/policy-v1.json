@@ -245,7 +245,7 @@
       }
     },
     "selector": {
-      "description": "Selects nodes of one named syntax node kind. The default backend is tree-sitter. typescript parses .ts, .mts and .cts files with the TypeScript grammar and .tsx files with the TSX grammar, and Rulecheck checks node kinds and fields against both. rust parses .rs files with the Rust grammar, go parses .go files with the Go grammar, and python parses .py and .pyi files with the Python grammar.",
+      "description": "Selects nodes with the language's parser: Oxc for TypeScript and TSX, Ruff for Python, Gaijin for Go, and Tree-sitter for Rust.",
       "type": "object",
       "required": ["language", "node"],
       "additionalProperties": false,
