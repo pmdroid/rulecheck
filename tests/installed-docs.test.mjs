@@ -51,7 +51,7 @@ function demo(dir, env) {
   const repo = join(dir, "repo");
   mkdirSync(join(repo, ".rulecheck/rules"), { recursive: true });
   mkdirSync(join(repo, "config"));
-  const script = block("README.md", "## Check a repository", "bash");
+  const script = block("README.md", "## Try a rule", "sh");
   const rule = script.match(/<<'RULE'\n([\s\S]*?)\nRULE\n/)[1];
   writeFileSync(join(repo, ".rulecheck/rules/no-legacy-mode.rule.ts"), `${rule}\n`);
   writeFileSync(join(repo, "config/app.toml"), "legacy_mode = false\n");
@@ -60,39 +60,19 @@ function demo(dir, env) {
   return repo;
 }
 
-test("README demo prints what its comments say with the installed CLI", { skip: !installed }, (t) => {
-  const { dir, env } = sandbox(t);
-  const script = block("README.md", "## Check a repository", "bash");
-  // Each `# text` comment line and `echo "$?"  # N` is the next expected line.
-  const expected = [];
-  for (const line of script.split("\n")) {
-    const comment = line.match(/^# (.*)$/) ?? line.match(/^echo "\$\?"\s+# (\d)$/);
-    if (comment) expected.push(comment[1]);
-  }
-  assert.ok(expected.length >= 6, "README demo lost its expected-output comments");
-  // The README shows a run after the one-time compiler setup that its install
-  // section describes. Do that setup first, and check it says so on stderr.
-  const warm = spawnSync(installed, ["test"], { cwd: demo(dir, env), env, encoding: "utf8", timeout: 120_000 });
-  assert.ifError(warm.error);
-  assert.equal(warm.status, 0, warm.stderr);
-  assert.match(warm.stderr, /setting up the pinned TypeScript compiler \(first run only\)/);
-  // Send the whole script's stderr to stdout, so builder errors appear in order.
-  const result = bash(`exec 2>&1\n${script}`, dir, env);
-  assert.equal(result.status, 0, result.stdout);
-  const actual = result.stdout.split("\n").filter((line, i, all) => i < all.length - 1);
-  // The last line is the directory `cd -` prints.
-  assert.equal(actual.pop(), dir);
-  const pattern = (line) => new RegExp(`^${line.split("...").map((part) =>
-    part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*").replace("/tmp/.*", ".*")}$`);
-  assert.equal(actual.length, expected.length, result.stdout);
-  expected.forEach((line, i) => assert.match(actual[i], pattern(line), result.stdout));
+test("the registry and site quickstarts teach the same rule", () => {
+  const readme = block("README.md", "## Try a rule", "sh");
+  const site = block("docs/src/content/docs/quickstart.md", "## 2. Try a rule", "sh");
+  const sdk = block("sdk/README.md", "## Quickstart", "ts");
+  assert.equal(readme, site);
+  assert.equal(sdk, site.match(/<<'RULE'\n([\s\S]*?)\nRULE\n/)[1]);
 });
 
 test("quickstart demo finds the violation with the installed CLI", { skip: !installed }, (t) => {
   const { dir, env } = sandbox(t);
-  const result = bash(block("docs/src/content/docs/quickstart.md", "## Try a rule", "sh"), dir, env);
+  const result = bash(block("docs/src/content/docs/quickstart.md", "## 2. Try a rule", "sh"), dir, env);
   assert.equal(result.status, 1, result.stderr);
-  assert.equal(result.stdout, "2 fixtures passed\n"
+  assert.equal(result.stdout, "2 fixtures passed\nevery selected rule has a positive fixture\n"
     + "config/app.toml:1:1: [config/no-legacy-mode] Remove legacy_mode or set it to false.\n");
 });
 
@@ -140,11 +120,11 @@ test("every command in the CLI reference runs from the installed CLI", { skip: !
   }
 });
 
-test("README low-level pipeline runs from a checkout", { skip: !evaluator }, (t) => {
+test("CLI reference low-level pipeline runs from a checkout", { skip: !evaluator }, (t) => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "rulecheck-docs-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const repo = demo(dir, process.env);
-  const pipeline = block("README.md", "### Low-level pipeline", "bash")
+  const pipeline = block("docs/src/content/docs/cli.md", "## Low-level pipeline", "bash")
     .replaceAll("/path/to/checkout", repo)
     .replaceAll("target/release/rulecheck-evaluator", evaluator);
   const clean = bash(pipeline, root, process.env);
