@@ -1,5 +1,5 @@
-//! The `syntax` rule kind: a data-only selector evaluated over a pinned
-//! tree-sitter grammar. The selector names a node kind, an optional enclosing
+//! The `syntax` rule kind: a data-only selector evaluated by a pinned
+//! language parser. The selector names a node kind, an optional enclosing
 //! node and field, and optional text filters that drop a node, so new rules need
 //! no Rust changes. Node and field names are the grammar's own and are checked
 //! against it when the policy loads. Matching is one pass over the tree, so
@@ -56,16 +56,23 @@ pub fn parser_worker(backend: &str, path: &str) -> Result<u8> {
         .take(PARSER_INPUT_LIMIT + 1)
         .read_to_string(&mut content)
         .map_err(|err| err.to_string())?;
+    let path = path.to_owned();
     let parsed = if content.len() as u64 > PARSER_INPUT_LIMIT {
         Err("parser worker input exceeds the file size limit".into())
     } else {
-        parse(path, &content).and_then(|nodes| {
-            if nodes.len() > PARSER_NODE_LIMIT {
-                Err("parser worker exceeded the syntax node budget".into())
-            } else {
-                Ok(nodes)
-            }
-        })
+        std::thread::Builder::new()
+            .stack_size(512 * 1024 * 1024)
+            .spawn(move || parse(&path, &content))
+            .map_err(|err| format!("cannot start parser thread: {err}"))?
+            .join()
+            .map_err(|_| "parser thread panicked".to_owned())?
+            .and_then(|nodes| {
+                if nodes.len() > PARSER_NODE_LIMIT {
+                    Err("parser worker exceeded the syntax node budget".into())
+                } else {
+                    Ok(nodes)
+                }
+            })
     };
     serde_json::to_writer(std::io::stdout().lock(), &parsed).map_err(|err| err.to_string())?;
     Ok(0)
@@ -99,6 +106,11 @@ fn parse_isolated(backend: Backend, path: &str, content: &str) -> Result<Vec<Exp
     let results: std::result::Result<Vec<WireNode>, String> =
         serde_json::from_slice(&result.stdout).map_err(|e| err(e.to_string()))?;
     let (kinds, fields) = backend.ast_schema().expect("worker backend has schema");
+    let kinds: Vec<_> = kinds
+        .iter()
+        .copied()
+        .chain(["__comment_context", "__string_context"])
+        .collect();
     results?
         .into_iter()
         .enumerate()
@@ -153,16 +165,6 @@ impl Backend {
         }
     }
 
-    fn matches(self, language: LanguageName) -> bool {
-        matches!(
-            (self, language),
-            (Self::TreeSitter, _)
-                | (Self::Gaijin, LanguageName::Go)
-                | (Self::Oxc, LanguageName::Typescript)
-                | (Self::Ruff, LanguageName::Python)
-        )
-    }
-
     fn name(self) -> &'static str {
         match self {
             Self::TreeSitter => "tree-sitter",
@@ -173,28 +175,14 @@ impl Backend {
     }
 }
 
-// These generated language entry points are compiled from the pinned,
-// licensed sources documented in grammars/README.md.
-unsafe extern "C" {
-    fn tree_sitter_go() -> *const ();
-    fn tree_sitter_typescript() -> *const ();
-    fn tree_sitter_tsx() -> *const ();
-}
-const GO: tree_sitter_language::LanguageFn =
-    unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_go) };
-const TYPESCRIPT: tree_sitter_language::LanguageFn =
-    unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_typescript) };
-const TSX: tree_sitter_language::LanguageFn =
-    unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_tsx) };
-
 const MAX_NAMES: usize = 16;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Selector {
     language: LanguageName,
-    #[serde(default)]
-    backend: Backend,
+    #[serde(default, deserialize_with = "crate::policy::present")]
+    backend: Option<Backend>,
     node: String,
     #[serde(default, deserialize_with = "crate::policy::present")]
     inside: Option<Inside>,
@@ -270,11 +258,11 @@ struct CompiledCondition {
 }
 
 impl DescendantTest {
-    fn matches(&self, node: Node, text: &str) -> bool {
+    fn matches(&self, node: Node, text: &str, language: LanguageName) -> bool {
         node.is_named()
-            && node.kind() == self.node
+            && kind_matches(language, node, &self.node)
             && node
-                .child_by_field_name(&self.field)
+                .child_by_field_name(field_name(language, node, &self.field))
                 .is_some_and(|child| text[child.byte_range()] == self.equals)
     }
 }
@@ -282,7 +270,13 @@ impl DescendantTest {
 const MAX_CONDITION_VISITS: usize = 1_000_000;
 
 impl CompiledCondition {
-    fn judge(&self, scope: Node, text: &str, visits: &mut usize) -> Result<Option<Hit>> {
+    fn judge(
+        &self,
+        scope: Node,
+        text: &str,
+        visits: &mut usize,
+        language: LanguageName,
+    ) -> Result<Option<Hit>> {
         let mut cursor = scope.walk();
         let (mut when, mut required) = (false, false);
         if cursor.goto_first_child() {
@@ -292,9 +286,13 @@ impl CompiledCondition {
                 if *visits > MAX_CONDITION_VISITS {
                     return Err("syntax condition exceeded its per-file node visit budget".into());
                 }
-                if !self.stop_at.iter().any(|kind| kind == current.kind()) {
-                    when |= self.when.matches(current, text);
-                    required |= self.require.matches(current, text);
+                if !self
+                    .stop_at
+                    .iter()
+                    .any(|kind| kind_matches(language, current, kind))
+                {
+                    when |= self.when.matches(current, text, language);
+                    required |= self.require.matches(current, text, language);
                     if required {
                         return Ok(None);
                     }
@@ -318,9 +316,74 @@ impl CompiledCondition {
         let capture = self
             .capture_field
             .as_ref()
-            .and_then(|name| scope.child_by_field_name(name))
+            .and_then(|name| scope.child_by_field_name(field_name(language, scope, name)))
             .map(|child| &text[child.byte_range()]);
         self.check.judge(span(scope), |_| capture, || Ok(required))
+    }
+}
+
+fn ast_children(nodes: &[ExperimentalNode]) -> Vec<Vec<usize>> {
+    let mut children = vec![Vec::new(); nodes.len()];
+    for (index, node) in nodes.iter().enumerate() {
+        if let Some(parent) = node.parent {
+            children[parent].push(index);
+        }
+    }
+    children
+}
+
+impl CompiledCondition {
+    fn judge_ast(
+        &self,
+        scope: usize,
+        nodes: &[ExperimentalNode],
+        children: &[Vec<usize>],
+        text: &str,
+        visits: &mut usize,
+    ) -> Result<Option<Hit>> {
+        let field = |index: usize, name: &str| {
+            children[index]
+                .iter()
+                .map(|&i| &nodes[i])
+                .find(|node| node.field == Some(name))
+                .map(|node| &text[node.start..node.end])
+        };
+        let check = |index: usize, test: &DescendantTest| {
+            nodes[index].kind == test.node
+                && field(index, &test.field) == Some(test.equals.as_str())
+        };
+        let mut pending: Vec<_> = children[scope].iter().rev().copied().collect();
+        let mut when = false;
+        while let Some(index) = pending.pop() {
+            *visits += 1;
+            if *visits > MAX_CONDITION_VISITS {
+                return Err("syntax condition exceeded its per-file node visit budget".into());
+            }
+            if self.stop_at.iter().any(|kind| kind == nodes[index].kind) {
+                continue;
+            }
+            if check(index, &self.require) {
+                return Ok(None);
+            }
+            when |= check(index, &self.when);
+            pending.extend(children[index].iter().rev().copied());
+        }
+        if !when {
+            return Ok(None);
+        }
+        let n = &nodes[scope];
+        let capture = self
+            .capture_field
+            .as_deref()
+            .and_then(|name| field(scope, name));
+        self.check.judge(
+            Span {
+                start: n.start,
+                end: n.end,
+            },
+            |_| capture,
+            || Ok(false),
+        )
     }
 }
 
@@ -346,22 +409,13 @@ type Dialect = (&'static str, Language, &'static [&'static str]);
 /// The grammars a language name covers, with the file extensions each parses.
 fn dialects(language: LanguageName) -> Vec<Dialect> {
     match language {
-        LanguageName::Typescript => vec![
-            ("TypeScript", TYPESCRIPT.into(), &[".ts", ".mts", ".cts"]),
-            ("TSX", TSX.into(), &[".tsx"]),
-        ],
         LanguageName::Rust => vec![("Rust", tree_sitter_rust::LANGUAGE.into(), &[".rs"])],
-        LanguageName::Go => vec![("Go", GO.into(), &[".go"])],
-        LanguageName::Python => vec![(
-            "Python",
-            tree_sitter_python::LANGUAGE.into(),
-            &[".py", ".pyi"],
-        )],
+        LanguageName::Go => vec![("Go", crate::go_gaijin::language(), &[".go"])],
+        LanguageName::Typescript | LanguageName::Python => vec![],
     }
 }
 
 impl LanguageName {
-    /// How messages name the language's grammars and the files they parse.
     fn describe(self) -> (&'static str, &'static str, &'static str) {
         match self {
             Self::Typescript => ("typescript", "TypeScript", ".ts, .mts, .cts and .tsx"),
@@ -370,55 +424,104 @@ impl LanguageName {
             Self::Python => ("python", "Python", ".py and .pyi"),
         }
     }
-}
 
-fn selector_dialects(language: LanguageName, backend: Backend) -> Vec<Dialect> {
-    if backend == Backend::Gaijin {
-        return vec![("Go (Gaijin)", crate::go_gaijin::language(), &[".go"])];
+    fn backend(self) -> Backend {
+        match self {
+            Self::Typescript => Backend::Oxc,
+            Self::Python => Backend::Ruff,
+            Self::Go => Backend::Gaijin,
+            Self::Rust => Backend::TreeSitter,
+        }
     }
-    dialects(language)
+
+    fn accepts_path(self, path: &str) -> bool {
+        let extensions: &[_] = match self {
+            Self::Typescript => &[".ts", ".mts", ".cts", ".tsx"],
+            Self::Rust => &[".rs"],
+            Self::Go => &[".go"],
+            Self::Python => &[".py", ".pyi"],
+        };
+        extensions.iter().any(|ext| path.ends_with(ext))
+    }
 }
 
 fn known_kind(language: &Language, name: &str) -> bool {
     language.id_for_node_kind(name, true) != 0
 }
 
+fn kind_matches(language: LanguageName, node: Node<'_>, name: &str) -> bool {
+    if matches!(language, LanguageName::Go) {
+        crate::go_compat::kind_matches(node, name)
+    } else {
+        node.kind() == name
+    }
+}
+
+fn field_name<'a>(language: LanguageName, node: Node<'_>, name: &'a str) -> &'a str {
+    if matches!(language, LanguageName::Go) {
+        crate::go_compat::field_name(node, name)
+    } else {
+        name
+    }
+}
+
+fn validation_kind(language: LanguageName, name: &str) -> &str {
+    if matches!(language, LanguageName::Go) {
+        crate::go_compat::validation_kind(name)
+    } else {
+        name
+    }
+}
+
+fn known_field(language: LanguageName, grammar: &Language, name: &str) -> bool {
+    grammar.field_id_for_name(name).is_some()
+        || (matches!(language, LanguageName::Go)
+            && grammar
+                .field_id_for_name(crate::go_compat::validation_field(name))
+                .is_some())
+}
+
 impl Selector {
     pub fn compile(self) -> Result<SyntaxMatcher> {
-        let backend = self.backend;
+        let backend = self.language.backend();
+        let explicit = self.backend.is_some();
         let (language, family, _) = self.language.describe();
-        if !backend.matches(self.language) {
+        if let Some(requested) = self.backend
+            && requested != backend
+        {
             return Err(format!(
-                "selector backend {} does not support {language}",
+                "selector backend {} does not support {language}; use {}",
+                requested.name(),
                 backend.name()
             ));
         }
-        if backend != Backend::TreeSitter && (self.condition.is_some() || self.reference.is_some())
-        {
-            return Err(
-                "experimental syntax backends do not support condition or reference selectors"
-                    .into(),
-            );
-        }
-        let grammars = selector_dialects(self.language, backend);
+        let grammars = dialects(self.language);
         let ast_schema = backend.ast_schema();
         let check_kind = |label: &str, name: &str| {
             if let Some((kinds, _)) = ast_schema {
-                return if kinds.contains(&name) {
+                return if !name.starts_with("__") && kinds.contains(&name) {
                     Ok(())
-                } else {
+                } else if explicit {
                     Err(format!(
                         "selector {label} {name:?} is not supported by backend {}",
                         backend.name()
                     ))
+                } else {
+                    Err(format!(
+                        "selector {label} {name:?} is not a named node kind in every {family} grammar; migrate to {}",
+                        backend.name()
+                    ))
                 };
+            }
+            if matches!(self.language, LanguageName::Go) && name == "type_arguments" {
+                return Err("Go type_arguments selectors require migration: generic calls are represented as index expressions by Gaijin".into());
             }
             if grammars
                 .iter()
-                .all(|(_, language, _)| known_kind(language, name))
+                .all(|(_, grammar, _)| known_kind(grammar, validation_kind(self.language, name)))
             {
                 Ok(())
-            } else if backend != Backend::TreeSitter {
+            } else if explicit {
                 Err(format!(
                     "selector {label} {name:?} is not supported by backend {}",
                     backend.name()
@@ -445,12 +548,12 @@ impl Selector {
                         || {
                             grammars
                                 .iter()
-                                .all(|(_, language, _)| language.field_id_for_name(field).is_some())
+                                .all(|(_, language, _)| known_field(self.language, language, field))
                         },
                         |(_, fields)| fields.contains(&field.as_str()),
                     )
                 {
-                    if backend != Backend::TreeSitter {
+                    if explicit {
                         return Err(format!(
                             "selector inside.field {field:?} is not supported by backend {}",
                             backend.name()
@@ -476,10 +579,14 @@ impl Selector {
         }).transpose()?;
         let condition = if let Some(mut condition) = self.condition {
             let check_field = |name: &str| {
-                if grammars
-                    .iter()
-                    .all(|(_, grammar, _)| grammar.field_id_for_name(name).is_some())
-                {
+                if ast_schema.map_or_else(
+                    || {
+                        grammars
+                            .iter()
+                            .all(|(_, grammar, _)| grammar.field_id_for_name(name).is_some())
+                    },
+                    |(_, fields)| fields.contains(&name),
+                ) {
                     Ok(())
                 } else {
                     Err(format!(
@@ -610,19 +717,16 @@ impl SyntaxMatcher {
         trees: &mut Trees,
         limit: usize,
     ) -> Result<Vec<Hit>> {
-        let (name, language) = selector_dialects(self.language, self.backend)
-            .into_iter()
-            .find(|(_, _, extensions)| extensions.iter().any(|ext| path.ends_with(ext)))
-            .map(|(name, language, _)| (name, language))
-            .ok_or_else(|| {
-                let (language, _, extensions) = self.language.describe();
-                format!(
-                    "syntax rules for {language} apply to {extensions} files; narrow the path scope"
-                )
-            })?;
+        if !self.language.accepts_path(path) {
+            let (language, _, extensions) = self.language.describe();
+            return Err(format!(
+                "syntax rules for {language} apply to {extensions} files; narrow the path scope"
+            ));
+        }
         if self.backend.ast_schema().is_some() {
             return self.find_ast(path, content, trees, limit);
         }
+        let (name, language, _) = dialects(self.language).pop().expect("tree-sitter dialect");
         let tree = trees.parse(name, &language, content)?;
         let root = tree.root_node();
         let mut found: Vec<Hit> = Vec::new();
@@ -635,23 +739,20 @@ impl SyntaxMatcher {
         // its node lies inside a selected ancestor field, so a node's
         // ancestors are never walked again and deep trees stay linear.
         let mut cursor = root.walk();
-        let source_path = path;
         let mut path = vec![self.frame(root, self.inside.is_none())];
         loop {
             let node = cursor.node();
             let frame = path.last().expect("the path holds the current node");
             if frame.enclosed
                 && node.is_named()
-                && node.kind() == self.node
+                && kind_matches(self.language, node, &self.node)
                 && self.kept(node, content)
             {
                 let span = span(node);
                 // Preorder visits a same-range node right after its ancestor
                 // or after other same-range nodes, so the last one suffices.
-                let hit = if let Some(reference) = &self.reference {
-                    reference.judge(node, content, source_path)?
-                } else if let Some(condition) = &self.condition {
-                    condition.judge(node, content, &mut visits)?
+                let hit = if let Some(condition) = &self.condition {
+                    condition.judge(node, content, &mut visits, self.language)?
                 } else {
                     Some(span.into())
                 };
@@ -692,9 +793,11 @@ impl SyntaxMatcher {
         limit: usize,
     ) -> Result<Vec<Hit>> {
         let nodes = trees.experimental(self.backend, path, content)?;
+        let children = self.condition.as_ref().map(|_| ast_children(nodes));
         let mut enclosed = Vec::with_capacity(nodes.len());
-        let mut spans = Vec::new();
-        for node in nodes {
+        let mut hits = Vec::new();
+        let mut visits = 0;
+        for (index, node) in nodes.iter().enumerate() {
             let inside = match &self.inside {
                 None => true,
                 Some((kinds, field)) => node.parent.is_some_and(|parent| {
@@ -713,16 +816,41 @@ impl SyntaxMatcher {
                     .iter()
                     .any(|filter| filter.matches(&content[node.start..node.end]))
             {
-                spans.push((node.start, node.end));
+                let span = Span {
+                    start: node.start,
+                    end: node.end,
+                };
+                let hit = if let Some(reference) = &self.reference {
+                    if node.field == Some("source")
+                        && node.parent.is_some_and(|i| {
+                            matches!(
+                                nodes[i].kind,
+                                "import_statement"
+                                    | "export_statement"
+                                    | "import_require_clause"
+                                    | "import_expression"
+                                    | "import_type"
+                            )
+                        })
+                    {
+                        reference.judge_specifier(span, content, path)?
+                    } else {
+                        None
+                    }
+                } else if let (Some(condition), Some(children)) = (&self.condition, &children) {
+                    condition.judge_ast(index, nodes, children, content, &mut visits)?
+                } else {
+                    Some(span.into())
+                };
+                if let Some(hit) = hit {
+                    hits.push(hit);
+                }
             }
         }
-        spans.sort_unstable_by_key(|&(start, end)| (start, std::cmp::Reverse(end)));
-        spans.dedup();
-        Ok(spans
-            .into_iter()
-            .take(limit)
-            .map(|(start, end)| Span { start, end }.into())
-            .collect())
+        hits.sort_by_key(|hit| (hit.span.start, std::cmp::Reverse(hit.span.end)));
+        hits.dedup_by_key(|hit| hit.span);
+        hits.truncate(limit);
+        Ok(hits)
     }
 
     /// The frame of a node whose own enclosure is already known. A node of an
@@ -730,13 +858,21 @@ impl SyntaxMatcher {
     /// children in that field.
     fn frame(&self, node: Node, enclosed: bool) -> Frame {
         let children = match &self.inside {
-            Some((kinds, field)) if !enclosed && kinds.iter().any(|kind| kind == node.kind()) => {
+            Some((kinds, field))
+                if !enclosed
+                    && kinds
+                        .iter()
+                        .any(|kind| kind_matches(self.language, node, kind)) =>
+            {
                 match field {
                     None => Children::All,
                     Some(field) => Children::Field(
-                        node.children_by_field_name(field, &mut node.walk())
-                            .map(|child| child.id())
-                            .collect(),
+                        node.children_by_field_name(
+                            field_name(self.language, node, field),
+                            &mut node.walk(),
+                        )
+                        .map(|child| child.id())
+                        .collect(),
                     ),
                 }
             }
@@ -915,15 +1051,6 @@ impl IgnoreInside {
 }
 
 impl ContextLanguage {
-    fn dialects(self) -> Vec<Dialect> {
-        match self {
-            Self::Typescript => dialects(LanguageName::Typescript),
-            Self::Bash => vec![("Bash", tree_sitter_bash::LANGUAGE.into(), &[".sh", ".bash"])],
-            Self::Go => dialects(LanguageName::Go),
-            Self::Python => dialects(LanguageName::Python),
-        }
-    }
-
     fn describe(self) -> (&'static str, &'static str) {
         match self {
             Self::Typescript => ("typescript", LanguageName::Typescript.describe().2),
@@ -940,70 +1067,61 @@ impl ContextFilter {
     /// parse without errors, cannot be classified, so the match cannot be
     /// judged: that is an error, never a silent skip or a silent finding.
     pub fn ranges(&self, path: &str, content: &str, trees: &mut Trees) -> Result<Vec<Span>> {
-        let (name, grammar) = self
-            .language
-            .dialects()
-            .into_iter()
-            .find(|(_, _, extensions)| extensions.iter().any(|ext| path.ends_with(ext)))
-            .map(|(name, grammar, _)| (name, grammar))
-            .ok_or_else(|| {
-                let (language, extensions) = self.language.describe();
-                format!(
-                    "ignoreInside for {language} classifies {extensions} files only; narrow the path scope"
-                )
-            })?;
         let unclassified = |err: String| format!("ignoreInside cannot classify the match: {err}");
-        match self.language {
-            ContextLanguage::Bash => bash_blanks(content).map_err(unclassified)?,
-            ContextLanguage::Python => python_source(content).map_err(unclassified)?,
-            ContextLanguage::Typescript | ContextLanguage::Go => {}
-        }
-        let tree = trees.parse(name, &grammar, content).map_err(unclassified)?;
+        let wrong_extension = || {
+            let (language, extensions) = self.language.describe();
+            format!(
+                "ignoreInside for {language} classifies {extensions} files only; narrow the path scope"
+            )
+        };
         let mut ranges = match self.language {
-            ContextLanguage::Typescript => self.typescript_ranges(tree),
-            ContextLanguage::Bash => self.bash_ranges(tree, content).map_err(unclassified)?,
-            ContextLanguage::Go => self.go_ranges(tree, content).map_err(unclassified)?,
-            ContextLanguage::Python => self.python_ranges(tree),
+            ContextLanguage::Bash => {
+                if !path.ends_with(".sh") && !path.ends_with(".bash") {
+                    return Err(wrong_extension());
+                }
+                bash_blanks(content).map_err(unclassified)?;
+                let tree = trees
+                    .parse("Bash", &tree_sitter_bash::LANGUAGE.into(), content)
+                    .map_err(unclassified)?;
+                self.bash_ranges(tree, content).map_err(unclassified)?
+            }
+            ContextLanguage::Go => {
+                if !LanguageName::Go.accepts_path(path) {
+                    return Err(wrong_extension());
+                }
+                let tree = trees
+                    .parse("Go", &crate::go_gaijin::language(), content)
+                    .map_err(unclassified)?;
+                self.go_ranges(tree, content).map_err(unclassified)?
+            }
+            ContextLanguage::Typescript | ContextLanguage::Python => {
+                let language = match self.language {
+                    ContextLanguage::Typescript => LanguageName::Typescript,
+                    _ => LanguageName::Python,
+                };
+                if !language.accepts_path(path) {
+                    return Err(wrong_extension());
+                }
+                if matches!(language, LanguageName::Python) {
+                    python_source(content).map_err(unclassified)?;
+                }
+                trees
+                    .experimental(language.backend(), path, content)
+                    .map_err(unclassified)?
+                    .iter()
+                    .filter(|node| {
+                        (self.comments && node.kind == "__comment_context")
+                            || (self.strings && node.kind == "__string_context")
+                    })
+                    .map(|node| Span {
+                        start: node.start,
+                        end: node.end,
+                    })
+                    .collect()
+            }
         };
         ranges.sort();
         Ok(ranges)
-    }
-
-    fn typescript_ranges(&self, tree: &Tree) -> Vec<Span> {
-        // One pass in document order. A context node's children are skipped,
-        // except a template string's, whose substitutions may hold more
-        // contexts. Anonymous tokens are never contexts: the `string` type
-        // keyword is an anonymous node of kind "string".
-        let mut ranges = Vec::new();
-        let mut cursor = tree.root_node().walk();
-        'walk: loop {
-            let node = cursor.node();
-            let descend = match (node.is_named(), node.kind()) {
-                (true, "comment") if self.comments => false,
-                (true, "string") if self.strings => false,
-                (true, "template_string") if self.strings => {
-                    carve(node, &mut ranges, |child| {
-                        child.kind() == "template_substitution"
-                    });
-                    true
-                }
-                _ => true,
-            };
-            if !descend {
-                ranges.push(span(node));
-            } else if cursor.goto_first_child() {
-                continue;
-            }
-            loop {
-                if cursor.goto_next_sibling() {
-                    continue 'walk;
-                }
-                if !cursor.goto_parent() {
-                    break 'walk;
-                }
-            }
-        }
-        ranges
     }
 
     /// The contexts of a Bash file. tree-sitter-bash is close to bash but not
@@ -1130,47 +1248,6 @@ impl ContextFilter {
             }
         }
         Ok(ranges)
-    }
-
-    /// The contexts of a Python file. Comments are `#` comments. Strings are
-    /// every string literal, with any prefix (`b`, `r`, `u`, `rb`, ...) and
-    /// triple-quoted ones, so a docstring is a string. An f-string or
-    /// t-string is carved: its `{...}` interpolations, format specs and
-    /// conversions included, are code, and the walk descends into them, so
-    /// a string or comment nested in one is classified on its own.
-    fn python_ranges(&self, tree: &Tree) -> Vec<Span> {
-        let mut ranges = Vec::new();
-        let mut cursor = tree.root_node().walk();
-        'walk: loop {
-            let node = cursor.node();
-            let mut descend = true;
-            if node.is_named() {
-                match node.kind() {
-                    "comment" => {
-                        if self.comments {
-                            ranges.push(span(node));
-                        }
-                        descend = false;
-                    }
-                    "string" if self.strings => {
-                        carve(node, &mut ranges, |child| child.kind() == "interpolation");
-                    }
-                    _ => {}
-                }
-            }
-            if descend && cursor.goto_first_child() {
-                continue;
-            }
-            loop {
-                if cursor.goto_next_sibling() {
-                    continue 'walk;
-                }
-                if !cursor.goto_parent() {
-                    break 'walk;
-                }
-            }
-        }
-        ranges
     }
 }
 
@@ -1428,30 +1505,10 @@ struct CompiledReference {
 }
 
 impl CompiledReference {
-    fn judge(&self, node: Node, content: &str, path: &str) -> Result<Option<Hit>> {
-        let Some(parent) = node.parent() else {
-            return Ok(None);
-        };
-        let is_reference = match parent.kind() {
-            "import_statement" | "export_statement" | "import_require_clause" => {
-                parent.child_by_field_name("source") == Some(node)
-            }
-            "arguments" => parent.parent().is_some_and(|call| {
-                call.kind() == "call_expression"
-                    && call
-                        .child_by_field_name("function")
-                        .is_some_and(|n| n.kind() == "import")
-                    && parent
-                        .named_children(&mut parent.walk())
-                        .find(|n| !n.is_extra())
-                        == Some(node)
-            }),
-            _ => false,
-        };
-        if !is_reference {
-            return Ok(None);
-        }
-        let raw = &content[node.start_byte() + 1..node.end_byte() - 1];
+    fn judge_specifier(&self, source: Span, content: &str, path: &str) -> Result<Option<Hit>> {
+        let raw = content
+            .get(source.start + 1..source.end.saturating_sub(1))
+            .ok_or("invalid module specifier span")?;
         let specifier = decode_specifier(raw)?;
         if !matches!(specifier.as_str(), "." | "..")
             && !specifier.starts_with("./")
@@ -1474,7 +1531,7 @@ impl CompiledReference {
         }
         let target = parts.join("/");
         self.check.judge(
-            span(node),
+            source,
             |name| match name {
                 "specifier" => Some(specifier.as_str()),
                 "target" => Some(target.as_str()),
@@ -1559,9 +1616,7 @@ fn decode_specifier(text: &str) -> Result<String> {
 
 #[cfg(test)]
 mod corpus {
-    use super::{LanguageName, dialects, parse};
     use serde::Deserialize;
-    use std::collections::BTreeMap;
     use std::{env, fs};
 
     #[derive(Deserialize)]
@@ -1573,19 +1628,17 @@ mod corpus {
     #[test]
     fn jsx_attribute_ampersands_preserve_entity_spans() {
         let source = r#"<p title="raw &x &&amp; end &" label='&#x26; &'></p>"#;
-        let (name, grammar, _) = dialects(LanguageName::Typescript).pop().unwrap();
-        assert_eq!(name, "TSX");
-        let tree = parse(name, &grammar, source).unwrap();
-        let mut entities = Vec::new();
-        let mut pending = vec![tree.root_node()];
-        while let Some(node) = pending.pop() {
-            if node.kind() == "html_character_reference" {
-                entities.push(&source[node.byte_range()]);
-            }
-            let mut cursor = node.walk();
-            pending.extend(node.named_children(&mut cursor));
-        }
-        assert_eq!(entities, ["&#x26;", "&amp;"]);
+        let mut spans: Vec<_> = super::oxc::parse("a.tsx", source)
+            .unwrap()
+            .into_iter()
+            .filter(|node| node.kind == "__jsx_entity")
+            .map(|node| (node.start, &source[node.start..node.end]))
+            .collect();
+        spans.sort_unstable_by_key(|entry| entry.0);
+        assert_eq!(
+            spans.into_iter().map(|entry| entry.1).collect::<Vec<_>>(),
+            ["&amp;", "&#x26;"]
+        );
     }
 
     #[test]
@@ -1596,44 +1649,14 @@ mod corpus {
             serde_json::from_slice(&fs::read(path).expect("read corpus manifest"))
                 .expect("decode corpus manifest");
         assert!(!inputs.is_empty(), "empty parser corpus");
-
-        let grammars = dialects(LanguageName::Typescript);
-        let mut actual = BTreeMap::new();
+        let mut failures = Vec::new();
         for input in &inputs {
-            let (name, grammar, _) = grammars
-                .iter()
-                .find(|(_, _, extensions)| extensions.iter().any(|ext| input.id.ends_with(ext)))
-                .expect("manifest path must have a TypeScript extension");
             let text = fs::read_to_string(&input.file).expect("read corpus input as UTF-8");
-            if let Err(error) = parse(name, grammar, &text) {
-                actual.insert(input.id.as_str(), error);
+            if let Err(error) = super::oxc::parse(&input.id, &text) {
+                failures.push((&input.id, error));
             }
         }
-
-        let expected: BTreeMap<&str, String> =
-            serde_json::from_str(include_str!("../tests/typescript-corpus-known.json"))
-                .expect("valid pinned parser mismatch list");
-        let changed: Vec<_> = actual
-            .iter()
-            .filter(|(path, error)| expected.get(*path) != Some(*error))
-            .collect();
-        let resolved: Vec<_> = expected
-            .keys()
-            .filter(|path| !actual.contains_key(*path))
-            .collect();
-        if !resolved.is_empty() {
-            println!("Remove resolved mismatch entries: {resolved:#?}");
-        }
-        if !changed.is_empty() {
-            panic!(
-                "new or changed parse diagnostics: {changed:#?}\nobserved mismatch map:\n{}",
-                serde_json::to_string_pretty(&actual).unwrap()
-            );
-        }
-        println!(
-            "Compared {} files; {} pinned parse mismatches",
-            inputs.len(),
-            actual.len()
-        );
+        assert!(failures.is_empty(), "Oxc parse diagnostics: {failures:#?}");
+        println!("Compared {} files; no Oxc parse mismatches", inputs.len());
     }
 }

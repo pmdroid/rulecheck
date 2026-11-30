@@ -454,12 +454,9 @@ function checkShape(rule, fail, setNames) {
     fields(selector, "the selector", ["language", "backend", "node", "inside", "ignore", "matches", "condition", "reference"], ["language", "node"]);
     expect(selector, "language", "selector", (value) => ["typescript", "rust", "go", "python"].includes(value), '"typescript", "rust", "go" or "python"');
     expect(selector, "backend", "selector", (value) => ["tree-sitter", "gaijin", "oxc", "ruff"].includes(value), '"tree-sitter", "gaijin", "oxc" or "ruff"');
-    const requiredLanguage = new Map([["gaijin", "go"], ["oxc", "typescript"], ["ruff", "python"]]).get(selector.backend);
-    if (requiredLanguage && selector.language !== requiredLanguage) {
-      fail(selector, "backend", `Backend ${selector.backend} requires language ${requiredLanguage}`, "Choose a backend for the selector language.");
-    }
-    if (requiredLanguage && (Object.hasOwn(selector, "condition") || Object.hasOwn(selector, "reference"))) {
-      fail(selector, "backend", "Experimental syntax backends do not support condition or reference selectors", "Use the default Tree-sitter backend for this rule.");
+    const requiredBackend = { go: "gaijin", typescript: "oxc", python: "ruff", rust: "tree-sitter" }[selector.language];
+    if (Object.hasOwn(selector, "backend") && selector.backend !== requiredBackend) {
+      fail(selector, "backend", `Language ${selector.language} requires backend ${requiredBackend}`, "Remove backend or use the language's parser.");
     }
     expect(selector, "node", "selector", (value) => typeof value === "string", "a node kind string");
     if (Object.hasOwn(selector, "reference")) {

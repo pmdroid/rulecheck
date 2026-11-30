@@ -1,8 +1,8 @@
 # Gaijin Go syntax grammar
 
-This opt-in grammar targets Go 1.27. It is distinct from Rulecheck's default
-patched Go grammar. Its node kinds and fields follow a different schema.
-Existing selectors should not be moved to this grammar without verifying them.
+This is Rulecheck's Go grammar and targets Go 1.27. Its node kinds and fields
+differ from the grammar in Rulecheck 0.1.x. The compatibility layer preserves
+tested selector aliases; re-run your fixtures before trusting a migration.
 
 The parser, scanner, and parser header are unmodified from
 [tree-sitter-golang v1.27.1](https://github.com/GaijinEntertainment/tree-sitter-golang/tree/d5d8d20612cf79f4a1a60d842a3c383150c87dfa).

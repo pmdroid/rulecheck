@@ -1,6 +1,6 @@
 [package]
 name = "rulecheck"
-version = "0.1.8"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.97"
 default-run = "rulecheck"
@@ -35,7 +35,6 @@ sha2 = "0.10"
 # Parser and grammar are pinned exactly: a grammar change can move syntax findings.
 tree-sitter = "=0.27.2"
 tree-sitter-bash = "=0.25.1"
-tree-sitter-python = "=0.25.0"
 tree-sitter-rust = "=0.24.2"
 tree-sitter-language = "=0.1.9"
 # Experimental per-rule syntax backends.

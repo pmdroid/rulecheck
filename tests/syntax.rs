@@ -511,7 +511,8 @@ fn parser_and_grammar_versions_are_pinned() {
         ("tree-sitter", "0.27.2"),
         ("tree-sitter-language", "0.1.9"),
         ("tree-sitter-rust", "0.24.2"),
-        ("tree-sitter-python", "0.25.0"),
+        ("oxc_parser", "0.158.0"),
+        ("ruff_python_parser", "0.0.21"),
     ] {
         assert!(
             manifest.contains(&format!("\n{name} = \"={version}\"\n")),

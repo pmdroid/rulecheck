@@ -70,7 +70,7 @@ fn selected(result: &Value, cwd: &Path) -> Vec<(String, String)> {
 }
 
 #[test]
-fn parsers_are_per_rule_concurrent_and_keep_byte_spans_across_source_modes() {
+fn matching_default_and_explicit_parsers_keep_byte_spans_across_source_modes() {
     let repo = tempfile::tempdir().unwrap();
     let cwd = repo.path();
     git(cwd, &["init", "-q"]);
@@ -173,12 +173,12 @@ fn bad_backend_combinations_and_unsupported_selectors_fail_closed() {
             "is not supported by backend ruff",
         ),
         (
-            json!({"language":"go","backend":"gaijin","node":"func_literal","matches":"all"}),
-            "is not supported by backend gaijin",
+            json!({"language":"go","backend":"gaijin","node":"type_arguments","matches":"all"}),
+            "type_arguments selectors require migration",
         ),
         (
-            json!({"language":"typescript","backend":"oxc","node":"string","matches":"all","reference":{"kind":"relative-import","forbid":"src/**"}}),
-            "do not support condition or reference",
+            json!({"language":"typescript","backend":"tree-sitter","node":"string","matches":"all","reference":{"kind":"relative-import","forbid":"src/**"}}),
+            "use oxc",
         ),
     ] {
         let (code, output) = check(cwd, &[("rules/bad", "x.ts", selector)], &[]);
@@ -188,7 +188,7 @@ fn bad_backend_combinations_and_unsupported_selectors_fail_closed() {
 }
 
 #[test]
-fn opt_in_can_parse_what_the_default_cannot() {
+fn default_and_explicit_go_parser_accept_generic_methods() {
     let repo = tempfile::tempdir().unwrap();
     let cwd = repo.path();
     git(cwd, &["init", "-q"]);
@@ -203,7 +203,7 @@ fn opt_in_can_parse_what_the_default_cannot() {
             json!({"language":"go","backend":"gaijin","node":"comment","matches":"all"}),
             0,
         ),
-        (json!({"language":"go","node":"comment","matches":"all"}), 2),
+        (json!({"language":"go","node":"comment","matches":"all"}), 0),
     ] {
         let (code, output) = check(cwd, &[("rules/opt-in", "a.go", selector)], &[]);
         assert_eq!(code, expected, "{output}");
@@ -217,12 +217,12 @@ fn recursive_backends_fail_closed_without_killing_the_check() {
     git(cwd, &["init", "-q"]);
     std::fs::write(
         cwd.join("deep.ts"),
-        format!("{}0{};\n", "f(".repeat(22_000), ")".repeat(22_000)),
+        format!("{}0{};\n", "f(".repeat(200_000), ")".repeat(200_000)),
     )
     .unwrap();
     std::fs::write(
         cwd.join("deep.py"),
-        format!("v = {}0{}\n", "(".repeat(22_000), ")".repeat(22_000)),
+        format!("v = {}0{}\n", "(".repeat(200_000), ")".repeat(200_000)),
     )
     .unwrap();
     std::fs::write(cwd.join("normal.go"), "package ordinary\n// visible\n").unwrap();
