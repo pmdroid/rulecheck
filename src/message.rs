@@ -33,6 +33,11 @@ impl Template {
     /// Parses a template and checks every reference against the named groups
     /// of `regex`. `{{` and `}}` write literal braces.
     pub fn parse(template: &str, regex: &Regex) -> Result<Self, String> {
+        let groups: Vec<_> = regex.capture_names().flatten().collect();
+        Self::parse_names(template, &groups)
+    }
+
+    pub(crate) fn parse_names(template: &str, groups: &[&str]) -> Result<Self, String> {
         if template.trim().is_empty()
             || template.len() > MAX_TEMPLATE
             || template.chars().any(char::is_control)
@@ -75,8 +80,8 @@ impl Template {
                              literal brace"
                         ));
                     }
-                    if !regex.capture_names().flatten().any(|group| group == name) {
-                        let mut groups: Vec<_> = regex.capture_names().flatten().collect();
+                    if !groups.contains(&name.as_str()) {
+                        let mut groups = groups.to_vec();
                         groups.sort_unstable();
                         groups.dedup();
                         let known = match groups.as_slice() {
@@ -125,19 +130,43 @@ impl Template {
     /// Renders the message of one match. A group that did not take part in
     /// the match renders as empty text, like a group that matched nothing.
     pub fn render(&self, captures: Option<&Captures>) -> String {
+        self.render_with(|name| {
+            captures
+                .and_then(|captures| captures.name(name))
+                .map(|m| m.as_str())
+        })
+    }
+
+    pub(crate) fn render_with<'a>(&self, get: impl Fn(&str) -> Option<&'a str>) -> String {
         let mut out = String::new();
         for piece in &self.pieces {
             match piece {
                 Piece::Text(text) => out.push_str(text),
                 Piece::Capture(name) => {
-                    let value = captures
-                        .and_then(|captures| captures.name(name))
-                        .map_or("", |found| found.as_str());
+                    let value = get(name).unwrap_or_default();
                     push_capture(&mut out, value);
                 }
             }
         }
         cap(out)
+    }
+
+    // Comparison uses raw values, never display escaping or truncation.
+    pub(crate) fn equals_with<'a>(
+        &self,
+        actual: &str,
+        get: impl Fn(&str) -> Option<&'a str>,
+    ) -> Result<bool, String> {
+        let mut tail = Some(actual);
+        for piece in &self.pieces {
+            let part = match piece {
+                Piece::Text(text) => text.as_str(),
+                Piece::Capture(name) => get(name)
+                    .ok_or_else(|| format!("required capture {{{name}}} did not participate"))?,
+            };
+            tail = tail.and_then(|tail| tail.strip_prefix(part));
+        }
+        Ok(tail == Some(""))
     }
 }
 

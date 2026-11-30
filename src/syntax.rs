@@ -4,6 +4,7 @@
 //! no Rust changes. Node and field names are the grammar's own and are checked
 //! against it when the policy loads. Matching is one pass over the tree, so
 //! its cost grows with file size, not nesting depth.
+use crate::operators::{Check, Hit};
 use crate::policy::{Result, Span};
 use regex::Regex;
 use serde::Deserialize;
@@ -26,6 +27,8 @@ pub struct Selector {
     /// v1 behaviour of one finding per file and cannot be counted.
     #[serde(default, deserialize_with = "crate::policy::present")]
     matches: Option<Counting>,
+    #[serde(default, deserialize_with = "crate::policy::present")]
+    condition: Option<NodeCondition>,
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -58,6 +61,89 @@ enum TextFilter {
     Regex { value: String },
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct NodeCondition {
+    when: DescendantTest,
+    require: DescendantTest,
+    stop_at: Vec<String>,
+    #[serde(default, deserialize_with = "crate::policy::present")]
+    capture_field: Option<String>,
+    #[serde(default, deserialize_with = "crate::policy::present")]
+    message: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DescendantTest {
+    node: String,
+    field: String,
+    equals: String,
+}
+
+struct CompiledCondition {
+    when: DescendantTest,
+    require: DescendantTest,
+    stop_at: Vec<String>,
+    capture_field: Option<String>,
+    check: Check,
+}
+
+impl DescendantTest {
+    fn matches(&self, node: Node, text: &str) -> bool {
+        node.is_named()
+            && node.kind() == self.node
+            && node
+                .child_by_field_name(&self.field)
+                .is_some_and(|child| text[child.byte_range()] == self.equals)
+    }
+}
+
+const MAX_CONDITION_VISITS: usize = 1_000_000;
+
+impl CompiledCondition {
+    fn judge(&self, scope: Node, text: &str, visits: &mut usize) -> Result<Option<Hit>> {
+        let mut cursor = scope.walk();
+        let (mut when, mut required) = (false, false);
+        if cursor.goto_first_child() {
+            loop {
+                let current = cursor.node();
+                *visits += 1;
+                if *visits > MAX_CONDITION_VISITS {
+                    return Err("syntax condition exceeded its per-file node visit budget".into());
+                }
+                if !self.stop_at.iter().any(|kind| kind == current.kind()) {
+                    when |= self.when.matches(current, text);
+                    required |= self.require.matches(current, text);
+                    if required {
+                        return Ok(None);
+                    }
+                    if cursor.goto_first_child() {
+                        continue;
+                    }
+                }
+                while !cursor.goto_next_sibling() {
+                    if !cursor.goto_parent() || cursor.node() == scope {
+                        break;
+                    }
+                }
+                if cursor.node() == scope {
+                    break;
+                }
+            }
+        }
+        if !when {
+            return Ok(None);
+        }
+        let capture = self
+            .capture_field
+            .as_ref()
+            .and_then(|name| scope.child_by_field_name(name))
+            .map(|child| &text[child.byte_range()]);
+        self.check.judge(span(scope), |_| capture, || Ok(required))
+    }
+}
+
 pub struct SyntaxMatcher {
     language: LanguageName,
     node: String,
@@ -65,6 +151,7 @@ pub struct SyntaxMatcher {
     ignore: Vec<Filter>,
     dialect_note: Option<String>,
     counted: bool,
+    condition: Option<Box<CompiledCondition>>,
 }
 
 enum Filter {
@@ -155,6 +242,53 @@ impl Selector {
             }
         };
 
+        let condition = if let Some(mut condition) = self.condition {
+            let check_field = |name: &str| {
+                if grammars
+                    .iter()
+                    .all(|(_, grammar, _)| grammar.field_id_for_name(name).is_some())
+                {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "selector condition field {name:?} is not a field in every {family} grammar"
+                    ))
+                }
+            };
+            for test in [&condition.when, &condition.require] {
+                check_kind("condition kind", &test.node)?;
+                check_field(&test.field)?;
+                if test.equals.is_empty() || test.equals.len() > 4096 {
+                    return Err("selector condition equals must be 1 to 4096 bytes".into());
+                }
+            }
+            if condition.stop_at.len() >= MAX_NAMES {
+                return Err("provide at most 15 extra selector condition stopAt kinds".into());
+            }
+            for kind in &condition.stop_at {
+                check_kind("condition stopAt kind", kind)?;
+            }
+            if !condition.stop_at.contains(&self.node) {
+                condition.stop_at.push(self.node.clone());
+            }
+            if let Some(field) = &condition.capture_field {
+                check_field(field)?;
+            }
+            let names: &[&str] = if condition.capture_field.is_some() {
+                &["node"]
+            } else {
+                &[]
+            };
+            Some(Box::new(CompiledCondition {
+                when: condition.when,
+                require: condition.require,
+                stop_at: condition.stop_at,
+                capture_field: condition.capture_field,
+                check: Check::new(condition.message.as_deref(), names)?,
+            }))
+        } else {
+            None
+        };
         let mut dialect_note = None;
         let ignore = match self.ignore {
             None => Vec::new(),
@@ -176,6 +310,7 @@ impl Selector {
             ignore,
             dialect_note,
             counted: matches!(self.matches, Some(Counting::All)),
+            condition,
         })
     }
 }
@@ -223,7 +358,7 @@ impl SyntaxMatcher {
     /// `trees` holds the file's parse trees by grammar, so every syntax rule
     /// that applies to one file shares a single parse. Pass a fresh cache for
     /// each file.
-    pub fn find(&self, path: &str, content: &str, trees: &mut Trees) -> Result<Option<Span>> {
+    pub fn find(&self, path: &str, content: &str, trees: &mut Trees) -> Result<Option<Hit>> {
         Ok(self.find_all(path, content, trees, 1)?.into_iter().next())
     }
 
@@ -240,7 +375,7 @@ impl SyntaxMatcher {
         content: &str,
         trees: &mut Trees,
         limit: usize,
-    ) -> Result<Vec<Span>> {
+    ) -> Result<Vec<Hit>> {
         let (name, language) = dialects(self.language)
             .into_iter()
             .find(|(_, _, extensions)| extensions.iter().any(|ext| path.ends_with(ext)))
@@ -253,7 +388,8 @@ impl SyntaxMatcher {
             })?;
         let tree = trees.parse(name, &language, content)?;
         let root = tree.root_node();
-        let mut found: Vec<Span> = Vec::new();
+        let mut found: Vec<Hit> = Vec::new();
+        let mut visits = 0;
         if limit == 0 {
             return Ok(found);
         }
@@ -274,8 +410,14 @@ impl SyntaxMatcher {
                 let span = span(node);
                 // Preorder visits a same-range node right after its ancestor
                 // or after other same-range nodes, so the last one suffices.
-                if found.last() != Some(&span) {
-                    found.push(span);
+                let hit = match &self.condition {
+                    Some(condition) => condition.judge(node, content, &mut visits)?,
+                    None => Some(span.into()),
+                };
+                if let Some(hit) = hit
+                    && found.last().is_none_or(|prior| prior.span != hit.span)
+                {
+                    found.push(hit);
                     if found.len() >= limit {
                         return Ok(found);
                     }

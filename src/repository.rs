@@ -324,7 +324,7 @@ fn scan<'a, 'p>(
                 ),
             }
             .map_err(|err| format!("[{}] {path}: {err}", rule.id))?;
-            for (location, span) in found {
+            for (location, span, message) in found {
                 if findings.len() >= MAX_FINDINGS {
                     return Err(context("more than 10,000 findings; narrow the path scope"));
                 }
@@ -333,7 +333,7 @@ fn scan<'a, 'p>(
                     location,
                     id: &rule.id,
                     remediation: &rule.remediation,
-                    message: rule.message(content.as_deref(), span),
+                    message: message.or_else(|| rule.message(content.as_deref(), span)),
                     span,
                 });
             }

@@ -407,11 +407,14 @@ function checkShape(rule, fail, setNames) {
     const assert = structure.assert;
     const kinds = {
       present: [], absent: [], equals: ["value"], "not-equals": ["value"], "has-key": ["key"],
-      "has-path": ["path"], matches: ["pattern"], "not-matches": ["pattern"], "exact-keys": ["keys"], contains: ["value"],
+      "has-path": ["path"], matches: ["pattern"], "not-matches": ["pattern"], "exact-keys": ["keys"], contains: ["value"], ...(json ? { "equals-key-template": ["keyPattern", "valueTemplate", "message"] } : {}),
     };
     expect(assert, "kind", "structure assert", (value) => Object.hasOwn(kinds, value),
-      '"present", "absent", "equals", "not-equals", "has-key", "has-path", "matches", "not-matches", "exact-keys" or "contains"');
-    fields(assert, "the structure assert", ["kind", ...(kinds[assert.kind] ?? [])], ["kind", ...(kinds[assert.kind] ?? [])]);
+      '"present", "absent", "equals", "not-equals", "has-key", "has-path", "matches", "not-matches", "exact-keys" or "contains" (JSON also supports "equals-key-template")');
+    fields(assert, "the structure assert", ["kind", ...(kinds[assert.kind] ?? [])], ["kind", ...(kinds[assert.kind] ?? []).filter((key) => key !== "message")]);
+    for (const name of ["keyPattern", "valueTemplate", "message"]) {
+      expect(assert, name, "structure assert", (value) => typeof value === "string", "a string");
+    }
     expect(assert, "value", "structure assert", isScalar(json), scalarWant(json));
     expect(assert, "key", "structure assert", (value) => typeof value === "string", "a string");
     expect(assert, "pattern", "structure assert", (value) => typeof value === "string", "a regex string");
@@ -445,9 +448,26 @@ function checkShape(rule, fail, setNames) {
   if (syntax) {
     expect(rule, "selector", "rule", isObject, "a selector object");
     const selector = rule.selector;
-    fields(selector, "the selector", ["language", "node", "inside", "ignore", "matches"], ["language", "node"]);
+    fields(selector, "the selector", ["language", "node", "inside", "ignore", "matches", "condition"], ["language", "node"]);
     expect(selector, "language", "selector", (value) => ["typescript", "rust", "go", "python"].includes(value), '"typescript", "rust", "go" or "python"');
     expect(selector, "node", "selector", (value) => typeof value === "string", "a node kind string");
+    if (Object.hasOwn(selector, "condition")) {
+      expect(selector, "condition", "selector", isObject, "a node condition object");
+      const condition = selector.condition;
+      fields(condition, "selector condition", ["when", "require", "stopAt", "captureField", "message"], ["when", "require", "stopAt"]);
+      expect(condition, "stopAt", "selector condition", isStrings, "an array of node kind strings");
+      for (const name of ["captureField", "message"]) {
+        expect(condition, name, "selector condition", (value) => typeof value === "string", "a string");
+      }
+      for (const name of ["when", "require"]) {
+        expect(condition, name, "selector condition", isObject, "a node test object");
+        const filter = condition[name];
+        fields(filter, "node test", ["node", "field", "equals"], ["node", "field", "equals"]);
+        for (const key of ["node", "field", "equals"]) {
+          expect(filter, key, "node test", (value) => typeof value === "string", "a string");
+        }
+      }
+    }
     if (Object.hasOwn(selector, "inside")) {
       expect(selector, "inside", "selector", isObject, "an object { kinds, field }");
       fields(selector.inside, "the selector inside", ["kinds", "field"], ["kinds"]);

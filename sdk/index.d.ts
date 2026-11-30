@@ -29,6 +29,22 @@ export interface Selector {
    * and cannot be counted or recorded in a baseline.
    */
   matches?: "all";
+  /** If a selected node contains `when`, require a matching descendant in that same scope. */
+  condition?: {
+    when: NodeFieldTest;
+    require: NodeFieldTest;
+    /** Further nested node kinds that own their own descendants. The selected kind is implicit. */
+    stopAt: readonly string[];
+    /** Captures the selected node's named field as {node} for the message. */
+    captureField?: string;
+    message?: string;
+  };
+}
+
+export interface NodeFieldTest {
+  node: string;
+  field: string;
+  equals: string;
 }
 
 /**
@@ -162,7 +178,8 @@ export type JsonStructureAssert =
   | { kind: "matches"; pattern: string }
   | { kind: "not-matches"; pattern: string }
   | { kind: "exact-keys"; keys: readonly string[] }
-  | { kind: "contains"; value: JsonScalar };
+  | { kind: "contains"; value: JsonScalar }
+  | { kind: "equals-key-template"; keyPattern: string; valueTemplate: string; message?: string };
 
 /**
  * Reads .yml and .yaml files as YAML without executing or expanding anything. A file that
