@@ -399,15 +399,15 @@ function checkShape(rule, fail, setNames) {
     expect(rule, "structure", "rule", isObject, "a structure object");
     const structure = rule.structure;
     fields(structure, "the structure", ["format", "path", "assert"], ["format", "path", "assert"]);
-    expect(structure, "format", "structure", (value) => ["yaml", "json"].includes(value), '"yaml" or "json"');
-    const json = structure.format === "json";
+    expect(structure, "format", "structure", (value) => ["yaml", "json", "hcl"].includes(value), '"yaml", "json" or "hcl"');
+    const json = structure.format !== "yaml";
     expect(structure, "path", "structure", (value) => Array.isArray(value), "an array of path segments");
     pathSegments(structure.path, "structure path", json);
     expect(structure, "assert", "structure", isObject, "an assertion object");
     const assert = structure.assert;
     const kinds = {
       present: [], absent: [], equals: ["value"], "not-equals": ["value"], "has-key": ["key"],
-      "has-path": ["path"], matches: ["pattern"], "not-matches": ["pattern"], "exact-keys": ["keys"], contains: ["value"], ...(json ? { "equals-key-template": ["keyPattern", "valueTemplate", "message"] } : {}),
+      "has-path": ["path"], matches: ["pattern"], "not-matches": ["pattern"], "exact-keys": ["keys"], contains: ["value"], ...(structure.format === "json" ? { "equals-key-template": ["keyPattern", "valueTemplate", "message"] } : {}),
     };
     expect(assert, "kind", "structure assert", (value) => Object.hasOwn(kinds, value),
       '"present", "absent", "equals", "not-equals", "has-key", "has-path", "matches", "not-matches", "exact-keys" or "contains" (JSON also supports "equals-key-template")');

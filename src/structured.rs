@@ -57,6 +57,8 @@
 //!   node its anchor names (a cycle: only such an alias can lead a logical
 //!   path back to a node it passed), nests deeper than `MAX_DEPTH` through
 //!   aliases, or reads more than `MAX_READS` nodes in the file.
+mod hcl;
+
 use crate::dialect;
 use crate::policy::{Result, Span};
 use regex::Regex;
@@ -91,6 +93,7 @@ pub struct Structure {
 enum Format {
     Yaml,
     Json,
+    Hcl,
 }
 
 impl Format {
@@ -98,6 +101,7 @@ impl Format {
         match self {
             Self::Yaml => path.ends_with(".yml") || path.ends_with(".yaml"),
             Self::Json => path.ends_with(".json"),
+            Self::Hcl => path.ends_with(".tf"),
         }
     }
 }
@@ -212,7 +216,10 @@ impl Expected {
     /// text; a JSON scalar must also have the same type.
     fn test(&self, node: &Node) -> bool {
         match (&node.value, self) {
-            (Value::Scalar(text, Type::Plain | Type::String), Self::Text(want)) => text == want,
+            (
+                Value::Scalar(text, Type::Plain | Type::String | Type::HclString),
+                Self::Text(want),
+            ) => text == want,
             (Value::Scalar(_, Type::Boolean(value)), Self::Boolean(want)) => value == want,
             (Value::Scalar(_, Type::Null), Self::Null) => true,
             _ => false,
@@ -293,8 +300,8 @@ fn expected(value: serde_json::Value, format: Format, what: &str) -> Result<Expe
         (Json::String(_), _) => Err(format!(
             "{what} must be at most {MAX_VALUE} bytes without control characters"
         )),
-        (Json::Bool(value), Format::Json) => Ok(Expected::Boolean(value)),
-        (Json::Null, Format::Json) => Ok(Expected::Null),
+        (Json::Bool(value), Format::Json | Format::Hcl) => Ok(Expected::Boolean(value)),
+        (Json::Null, Format::Json | Format::Hcl) => Ok(Expected::Null),
         (value @ (Json::Bool(_) | Json::Null), Format::Yaml) => Err(format!(
             "{what} {value} needs format: \"json\"; YAML scalars compare by text, so write \"{value}\""
         )),
@@ -468,7 +475,7 @@ pub struct Extractor {
 /// The JSON type of a scalar that a consistency value cannot come from.
 fn untaken(kind: Type) -> Option<&'static str> {
     match kind {
-        Type::Plain | Type::String => None,
+        Type::Plain | Type::String | Type::HclString => None,
         Type::Boolean(_) => Some("a boolean"),
         Type::Null => Some("null"),
         Type::Number => Some("a number"),
@@ -524,6 +531,7 @@ impl Extractor {
                 Format::Yaml => {
                     "yaml extracts apply to .yml and .yaml files; narrow the scope's paths"
                 }
+                Format::Hcl => unreachable!("no HCL extraction in v1"),
                 Format::Json => "json extracts apply to .json files; narrow the scope's paths",
             }
             .into());
@@ -531,6 +539,7 @@ impl Extractor {
         let documents = match self.format {
             Format::Yaml => parse(content)?,
             Format::Json => parse_json(content)?,
+            Format::Hcl => hcl::parse(content)?,
         };
         let what = match self.take {
             Take::Key => "key",
@@ -606,6 +615,7 @@ impl Extractor {
 enum Type {
     Plain,
     String,
+    HclString,
     Boolean(bool),
     Null,
     Number,
@@ -619,6 +629,7 @@ enum Value {
     /// A YAML alias and the node its anchor names, earlier in the same
     /// document. The anchored node is shared, never copied.
     Alias(usize),
+    Opaque(&'static str),
 }
 
 struct Node {
@@ -633,6 +644,18 @@ struct Node {
     /// The last node index of the node's subtree. Nodes are numbered in
     /// source order, so the subtree is `index..=last`.
     last: usize,
+}
+
+impl Node {
+    fn judgeable(&self) -> Result<()> {
+        if let Value::Opaque(kind) = self.value {
+            return Err(format!(
+                "unsupported HCL {kind} at {}:{}; the rule needs a static value",
+                self.line, self.column
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// One parsed document: its nodes and the index of its root node.
@@ -775,6 +798,7 @@ impl<'a> Walk<'a> {
         let nodes = self.nodes;
         let node = &nodes[selected.node];
         let trail = &selected.trail;
+        node.judgeable()?;
         match (step, &node.value) {
             (Step::Key(key), Value::Mapping(pairs)) => {
                 no_merge(nodes, pairs, node)?;
@@ -837,6 +861,7 @@ impl<'a> Walk<'a> {
         };
         let nodes = self.nodes;
         let node = &nodes[index];
+        node.judgeable()?;
         let Value::Mapping(pairs) = &node.value else {
             return Ok(false);
         };
@@ -846,6 +871,7 @@ impl<'a> Walk<'a> {
         };
         let (value, _) = self.enter(v, trail)?;
         let value = &nodes[value];
+        value.judgeable()?;
         Ok(matches!(value.value, Value::Scalar(..)) && test.test(value))
     }
 
@@ -856,6 +882,7 @@ impl<'a> Walk<'a> {
         let (mut index, mut trail) = (selected.node, selected.trail.clone());
         for step in path {
             let node = &nodes[index];
+            node.judgeable()?;
             let child = match (step, &node.value) {
                 (Step::Key(key), Value::Mapping(pairs)) => {
                     no_merge(nodes, pairs, node)?;
@@ -901,6 +928,7 @@ impl StructuredMatcher {
                 Format::Yaml => {
                     "structured yaml rules apply to .yml and .yaml files; narrow the path scope"
                 }
+                Format::Hcl => "structured hcl rules apply to .tf files; narrow the path scope",
                 Format::Json => "structured json rules apply to .json files; narrow the path scope",
             }
             .into());
@@ -908,6 +936,7 @@ impl StructuredMatcher {
         let documents = match self.format {
             Format::Yaml => parse(content)?,
             Format::Json => parse_json(content)?,
+            Format::Hcl => hcl::parse(content)?,
         };
         if let Check::Derived(derived) = &self.check {
             let mut hits = std::collections::BTreeMap::new();
@@ -968,6 +997,9 @@ impl StructuredMatcher {
         // Each logical selection is evaluated on its own, in its context.
         for selected in &current {
             let node = &nodes[selected.node];
+            if !matches!(&self.check, Check::Present | Check::Absent) {
+                node.judgeable()?;
+            }
             match (&self.check, &node.value) {
                 (Check::Derived(_), _) => {
                     unreachable!("derived comparisons are evaluated separately")
@@ -1038,6 +1070,7 @@ impl StructuredMatcher {
                     let mut found = false;
                     for &item in items {
                         let (item, _) = walk.enter(item, &selected.trail)?;
+                        nodes[item].judgeable()?;
                         if value.test(&nodes[item]) {
                             found = true;
                             break;
@@ -1137,6 +1170,7 @@ fn descend(walk: &mut Walk, starts: &[Selected], key: &str) -> Result<Vec<Select
                     }
                     stack.extend(children.into_iter().rev());
                 }
+                Value::Opaque(_) => node.judgeable()?,
                 Value::Scalar(..) | Value::Alias(_) => {}
             }
         }
@@ -1199,6 +1233,12 @@ fn verbatim(content: &str, node: &Node, text: &str) -> Vec<(usize, usize, usize)
             .unwrap_or(raw.len() - from)
     };
     match (&node.value, raw.first()) {
+        (Value::Scalar(_, Type::HclString), Some(b'"'))
+            if raw.get(1..raw.len().saturating_sub(1)) == Some(text.as_bytes()) =>
+        {
+            runs.push((0, at + 1, text.len()));
+        }
+        (Value::Scalar(_, Type::HclString), _) => {}
         (Value::Scalar(_, Type::String), Some(b'"')) => {
             // A JSON string: verbatim runs between escapes. Each escape
             // decodes to one byte, or a \u escape (a surrogate pair counts
@@ -1305,7 +1345,7 @@ fn verbatim(content: &str, node: &Node, text: &str) -> Vec<(usize, usize, usize)
 /// The text of a string-like scalar: any YAML scalar or a JSON string.
 fn text(node: &Node) -> Option<&str> {
     match &node.value {
-        Value::Scalar(text, Type::Plain | Type::String) => Some(text),
+        Value::Scalar(text, Type::Plain | Type::String | Type::HclString) => Some(text),
         _ => None,
     }
 }

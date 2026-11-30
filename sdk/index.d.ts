@@ -206,7 +206,14 @@ export interface JsonStructure {
 }
 
 /** A structured rule's format, path and assertion. */
-export type Structure = YamlStructure | JsonStructure;
+export type Structure = YamlStructure | JsonStructure | HclStructure;
+
+/** Reads static .tf blocks and literal attributes without evaluating expressions. */
+export interface HclStructure {
+  format: "hcl";
+  path: readonly JsonStructurePathSegment[];
+  assert: Exclude<JsonStructureAssert, { kind: "equals-key-template" }>;
+}
 
 /**
  * Where a consistency scope takes its values from in each of its files.

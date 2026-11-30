@@ -1,0 +1,154 @@
+mod common;
+
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+fn run(command: &mut Command, code: i32) -> Output {
+    let output = command.output().unwrap();
+    assert_eq!(output.status.code(), Some(code), "{command:?}: {output:?}");
+    output
+}
+
+fn git(root: &Path, args: &[&str]) -> Output {
+    run(Command::new("git").current_dir(root).args(args), 0)
+}
+
+fn commit(root: &Path) -> String {
+    git(root, &["add", "-A"]);
+    git(
+        root,
+        &[
+            "-c",
+            "user.name=Rulecheck",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "feature fixtures",
+        ],
+    );
+    String::from_utf8(git(root, &["rev-parse", "HEAD"]).stdout)
+        .unwrap()
+        .trim()
+        .to_owned()
+}
+
+fn cli(root: &Path, args: &[&str], code: i32) -> Output {
+    let compiler = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("node_modules");
+    let cache = root.join(".compiler");
+    let key = Sha256::digest(
+        [
+            include_bytes!("../package.json").as_slice(),
+            include_bytes!("../package-lock.json").as_slice(),
+        ]
+        .concat(),
+    );
+    let entry = cache.join("rulecheck").join(format!("compiler-{key:x}"));
+    fs::create_dir_all(&entry).unwrap();
+    if !entry.join("node_modules").exists() {
+        std::os::unix::fs::symlink(compiler, entry.join("node_modules")).unwrap();
+    }
+    run(
+        Command::new(env!("CARGO_BIN_EXE_rulecheck"))
+            .current_dir(root)
+            .env("XDG_CACHE_HOME", cache)
+            .args(args),
+        code,
+    )
+}
+
+fn check_policy(root: &Path) {
+    let output = run(
+        Command::new("node")
+            .arg(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tools/build.mjs"))
+            .args(["--root"])
+            .arg(root),
+        0,
+    );
+    let policy: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let schema: Value = serde_json::from_str(include_str!("../schema/policy-v1.json")).unwrap();
+    assert!(common::violations(&schema, &policy).is_empty());
+}
+
+#[test]
+fn judges_static_hcl_through_the_installed_cli() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git(root, &["init", "-q"]);
+    fs::create_dir_all(root.join(".rulecheck/rules")).unwrap();
+    for (name, rule) in [
+        ("modules", include_str!("fixtures/hcl/modules.rule.ts")),
+        ("acl", include_str!("fixtures/hcl/acl.rule.ts")),
+    ] {
+        fs::write(root.join(format!(".rulecheck/rules/{name}.rule.ts")), rule).unwrap();
+    }
+    let path = root.join("main.tf");
+    let input = r#"# module version = "not a value"
+module "app" { version = "1" }
+module "app" { source = "./app" }
+resource "other" "b" { acl = "public" }
+resource "storage_bucket" "s" {
+  # café
+  acl = "public"
+  tags = var.tags
+}
+resource "storage_bucket" "s" { acl = "private" }
+"#;
+    fs::write(&path, input).unwrap();
+    let head = commit(root);
+    check_policy(root);
+    cli(root, &["test", "--strict-fixtures"], 0);
+    let inspect = |args: &[&str], code| -> Value {
+        let args = [
+            vec!["check", "--all-matches", "--format", "json"],
+            args.to_vec(),
+        ]
+        .concat();
+        serde_json::from_slice(&cli(root, &args, code).stdout).unwrap()
+    };
+    let state = inspect(&[], 1);
+    let hits = state["findings"].as_array().unwrap();
+    assert_eq!(hits.len(), 2, "{hits:?}");
+    for (line, column) in [(7, 9), (3, 1)] {
+        let hit = hits.iter().find(|item| item["line"] == line).unwrap();
+        assert_eq!(hit["column"], column);
+    }
+    assert_eq!(
+        state["findings"],
+        inspect(&["--commit", &head], 1)["findings"]
+    );
+
+    fs::write(&path, input.replace("acl = \"private\"", "acl = var.acl")).unwrap();
+    let opaque = inspect(&[], 2);
+    assert_eq!(opaque["partial"]["reason"], "evaluation-error");
+    assert_eq!(opaque["findings"].as_array().unwrap().len(), 1);
+    assert!(
+        opaque["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("static value")
+    );
+
+    for (source, diagnostic) in [
+        ("module \"x\" {\n".to_owned(), "HCL parse error"),
+        ("a = 1\na = 2\n".to_owned(), "redefined attribute"),
+        (
+            format!("a = {}1{}\n", "[".repeat(1000), "]".repeat(1000)),
+            "HCL parse error",
+        ),
+        (format!("a = [0{}]\n", ",0".repeat(200_000)), "200000 nodes"),
+        ("#".repeat(1024 * 1024 + 1), "input exceeds 1048576 bytes"),
+    ] {
+        fs::write(&path, source).unwrap();
+        let failure = inspect(&[], 2);
+        assert!(
+            failure["diagnostics"].to_string().contains(diagnostic),
+            "{failure}"
+        );
+    }
+}
