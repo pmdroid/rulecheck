@@ -7,7 +7,7 @@ The installed `rulecheck` command builds policy from `.rulecheck/rules/**/*.rule
 
 | Command | Purpose |
 | --- | --- |
-| `rulecheck check [--root DIR] [--commit SHA \| --untracked] [--all-matches] [--text-budget MIB] [--baseline FILE [--strict-baseline]] [--format human\|json] [--verbose]` | Scan working-tree files tracked by Git (plus non-ignored untracked files with `--untracked`), or inspect exact committed blobs. With `--baseline`, report only counts above the [baseline](../baselines/). |
+| `rulecheck check [--root DIR] [--commit SHA \| --untracked] [--all-matches] [--text-budget MIB] [--baseline FILE [--strict-baseline]] [--format human\|json] [--tui]` | Scan working-tree files tracked by Git (plus non-ignored untracked files with `--untracked`), or inspect exact committed blobs. With `--baseline`, report only counts above the [baseline](../baselines/). |
 | `rulecheck baseline [--root DIR] [--commit SHA \| --untracked] [--text-budget MIB] [--baseline FILE [--write]]` | Record the all-match counts of a complete scan as a [baseline](../baselines/), to stdout or with `--write` to `FILE`. |
 | `rulecheck test [--root DIR] [--commit SHA] [--strict-fixtures]` | Run rule fixtures. `--strict-fixtures` also fails rules with no [positive fixture](../authoring/#strict-fixture-coverage). |
 | `rulecheck list [--root DIR] [--commit SHA] [--format human\|json]` | List rule IDs in sorted order, or with `--format json` the [rule inventory](#rule-inventory). |
@@ -44,7 +44,7 @@ By default each rule reports at most one finding per file, at its first match. T
 
 ## See which rules passed
 
-Run `rulecheck check --verbose` to get one status line per selected rule after the scan:
+`rulecheck check` prints one status line per selected rule after the scan:
 
 ```text
 PASS [config/no-legacy-mode]
@@ -52,6 +52,12 @@ FAIL [workflows/pin-actions]
 ```
 
 `ERROR` means Rulecheck could not judge that rule. `NOT CHECKED` means the rule could not be fully checked, such as when the scan ran out of budget or the baseline could not be compared after an incomplete scan. Findings tolerated by a baseline are labeled `PASS (within baseline)`. Status goes to stderr, so findings, JSON on stdout and exit codes stay unchanged.
+
+### Interactive terminal review
+
+In a terminal such as Ghostty, the default human check shows a short scan banner and colors the status labels. Run `rulecheck check --tui` to browse the results interactively. Use ↑/↓ or `j`/`k` to select a rule, `f` to toggle the problems-only view, and `q` to exit with the usual check exit code. The text report remains in your terminal after you close the view.
+
+Redirected output, `TERM=dumb`, and JSON mode use plain status lines and never prompt for input. Set `NO_COLOR=1` to disable color.
 
 ## Every match
 

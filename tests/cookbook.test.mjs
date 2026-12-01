@@ -9,6 +9,9 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
+// Per-rule status is presentation; these fixtures pin findings and diagnostics.
+const diagnostics = (stderr) => stderr.replace(/^(?:PASS(?: \(within baseline\))?|FAIL|ERROR|NOT CHECKED) \[[^\n]+\]\n/gm, "");
+
 const root = fileURLToPath(new URL("../", import.meta.url));
 const evaluator = resolve(process.env.RULECHECK_BIN ?? join(root, "target/debug/rulecheck-evaluator"));
 const recipe = (clean, bad, finding, args = []) => ({ clean, bad, finding, args });
@@ -214,7 +217,7 @@ for (const [name, { clean, bad, finding, args: flags }] of Object.entries(recipe
       const args = ["check", "--root", cwd, ...flags, ...(sha ? ["--commit", sha] : [])];
       const actual = run(evaluator, args, { input: policy, cwd, status: expected ? 1 : 0 });
       assert.equal(actual.stdout.trimEnd(), expected);
-      assert.equal(actual.stderr, "");
+      assert.equal(diagnostics(actual.stderr), "");
     };
     write(clean);
     git("add", "-f", "--", ".");
@@ -257,7 +260,7 @@ for (const [name, { clean, bad, finding, args: flags }] of Object.entries(recipe
         const args = ["check", "--root", cwd, ...(sha ? ["--commit", sha] : [])];
         const moved = run(evaluator, args, { input, cwd, status: 2 });
         assert.equal(moved.stdout, "");
-        assert.equal(moved.stderr, missing);
+        assert.equal(diagnostics(moved.stderr), missing);
       }
     }
     if (name.startsWith("consistency-")) {
@@ -469,7 +472,7 @@ test("reusable rules: a checkout without the generator checks the committed rule
     for (const commitArgs of [[], ["--commit", sha]]) {
       const human = run(evaluator, ["check", "--root", cwd, ...commitArgs], { input, cwd, status });
       assert.equal(human.stdout, expected);
-      assert.equal(human.stderr, "");
+      assert.equal(diagnostics(human.stderr), "");
       const json = run(evaluator, ["check", "--root", cwd, "--format", "json", ...commitArgs], { input, cwd, status });
       const { exitCode, findings, outcome } = JSON.parse(json.stdout);
       results.push({ exitCode, findings, outcome });

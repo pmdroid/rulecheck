@@ -33,7 +33,7 @@ fn run(output: Output, code: i32) -> (String, String) {
         Some(code),
         "stdout: {stdout}\nstderr: {stderr}"
     );
-    (stdout, stderr)
+    (stdout, common::without_rule_status(&stderr))
 }
 
 fn git(root: &Path, args: &[&str]) -> String {

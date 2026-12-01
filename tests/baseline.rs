@@ -173,7 +173,10 @@ fn records_a_canonical_versioned_baseline_of_all_match_counts() {
 
     // The check-only path passes the existing findings and lists none.
     let (stdout, stderr) = run(cli(&["check", "--baseline", BASELINE], &todo(), root), 0);
-    assert_eq!((stdout.as_str(), stderr.as_str()), ("", ""));
+    assert_eq!(
+        (stdout.as_str(), stderr.as_str()),
+        ("", "PASS (within baseline) [source/no-todo]\n")
+    );
     let result = json_check(
         &["check", "--baseline", BASELINE, "--format", "json"],
         &todo(),
@@ -266,7 +269,8 @@ fn a_clean_up_ratchets_only_with_a_tightened_baseline_under_strict() {
     assert_eq!(stdout, "");
     assert_eq!(
         stderr,
-        "rulecheck: note: src/a.ts: [source/no-todo] 1 finding, baseline allows 2; tighten the \
+        "PASS (within baseline) [source/no-todo]\n\
+         rulecheck: note: src/a.ts: [source/no-todo] 1 finding, baseline allows 2; tighten the \
          baseline: regenerate it with rulecheck baseline\n\
          rulecheck: note: src/b.ts: [source/no-todo] 0 findings, baseline allows 1; tighten the \
          baseline: regenerate it with rulecheck baseline\n"

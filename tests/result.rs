@@ -152,7 +152,10 @@ fn json_findings_carry_utf8_byte_spans_in_human_order() {
     );
 
     let (result, stderr) = check_json(&[], &rules, root, 1);
-    assert_eq!(stderr, "");
+    assert_eq!(
+        stderr,
+        "FAIL [a/old-name]\nFAIL [b/debug]\nFAIL [c/naive]\nFAIL [d/no-pem]\n"
+    );
     let findings = result["findings"].as_array().unwrap();
     // The machine order and coordinates are the human ones.
     let rendered: String = findings
@@ -588,7 +591,7 @@ fn reproduction_builds_twice_and_compares_results() {
 }
 
 #[test]
-fn verbose_reports_unjudgeable_rules_without_changing_json() {
+fn status_reports_unjudgeable_rules_beside_valid_json() {
     let repo = repo();
     let root = repo.path();
     write(root, "app.txt", b"clean\n");
@@ -597,18 +600,16 @@ fn verbose_reports_unjudgeable_rules_without_changing_json() {
         text_rule("test/no-bad", &["app.txt"], "literal", "bad"),
         text_rule("test/empty", &["missing.txt"], "literal", "bad"),
     ]);
-    let (quiet, _) = check_json(&[], &policy, root, 2);
-    let (verbose, stderr) = check_json(&["--verbose"], &policy, root, 2);
-    assert_eq!(verbose, quiet);
+    let (_, stderr) = check_json(&[], &policy, root, 2);
     assert!(stderr.contains("PASS [test/no-bad]\n"), "{stderr}");
     assert!(stderr.contains("ERROR [test/empty]\n"), "{stderr}");
 
-    let (_, stderr) = check_json(&["--verbose", "--id-prefix", "test/no-"], &policy, root, 0);
+    let (_, stderr) = check_json(&["--id-prefix", "test/no-"], &policy, root, 0);
     assert_eq!(stderr, "PASS [test/no-bad]\n");
 }
 
 #[test]
-fn verbose_distinguishes_findings_allowed_by_the_baseline() {
+fn status_distinguishes_findings_allowed_by_the_baseline() {
     let repo = repo();
     let root = repo.path();
     write(root, "app.txt", b"bad\n");
@@ -618,18 +619,13 @@ fn verbose_distinguishes_findings_allowed_by_the_baseline() {
     assert!(baseline.status.success(), "{baseline:?}");
     write(root, "baseline.json", &baseline.stdout);
 
-    let args = ["--verbose", "--baseline", "baseline.json"];
+    let args = ["--baseline", "baseline.json"];
     let (_, stderr) = check_json(&args, &policy, root, 0);
     assert_eq!(stderr, "PASS (within baseline) [test/no-bad]\n");
 
     write(root, "app.txt", b"clean\n");
     let (_, stderr) = check_json(
-        &[
-            "--verbose",
-            "--baseline",
-            "baseline.json",
-            "--strict-baseline",
-        ],
+        &["--baseline", "baseline.json", "--strict-baseline"],
         &policy,
         root,
         1,

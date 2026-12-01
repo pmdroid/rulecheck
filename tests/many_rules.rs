@@ -513,7 +513,13 @@ fn invalid_rules_and_settings_in_a_large_policy_fail_closed_with_the_rule_named(
         ),
         0,
     );
-    assert!(stderr.is_empty(), "{stderr}");
+    assert!(!stderr.is_empty());
+    assert!(
+        stderr
+            .lines()
+            .all(|line| line.starts_with("PASS [scale/lit-")),
+        "{stderr}"
+    );
 
     // Exact-commit discovery reads all rule blobs in one batch but still
     // refuses an oversized one by path, as the working tree does.

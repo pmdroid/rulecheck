@@ -169,7 +169,7 @@ fn default_reports_the_first_match_and_all_matches_reports_every_one() {
          notes/a.txt:1:10: [notes/no-todo] Remove the marker.\n\
          notes/a.txt:3:3: [notes/no-todo] Remove the marker.\n"
     );
-    assert!(stderr.is_empty());
+    assert_eq!(stderr, "FAIL [notes/no-todo]\n");
 
     // The default JSON result keeps its v1 shape; the flag adds source.matches.
     let first = json_check(&["check", "--format", "json"], &rules, root, 1);

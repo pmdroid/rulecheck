@@ -12,6 +12,9 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
+// Per-rule status is presentation; these fixtures pin findings and diagnostics.
+const diagnostics = (stderr) => stderr.replace(/^(?:PASS(?: \(within baseline\))?|FAIL|ERROR|NOT CHECKED) \[[^\n]+\]\n/gm, "");
+
 const root = fileURLToPath(new URL("../", import.meta.url));
 const corpus = join(root, "docs/examples/conformance");
 const page = readFileSync(join(root, "docs/src/content/docs/capabilities.md"), "utf8");
@@ -108,7 +111,7 @@ test("the guide labels every intent as the matrix does", () => {
 });
 
 // An installed CLI sets up its compiler on the first run and says so on
-// stderr. Do that here, so the cases below compare a quiet stderr.
+// stderr. Do that here, so the cases below compare only the expected diagnostics.
 test("installed CLI is set up", { skip: !installed }, (t) => {
   const repo = checkout(t, rulesOf(runnable[0]), []);
   const result = cli(repo, "validate", [], rulesOf(runnable[0]));
@@ -138,7 +141,7 @@ for (const intent of runnable) {
         }
         assert.equal(result.status, EXIT[outcome], `${result.stdout}\n${result.stderr}`);
         assert.equal(result.stdout, lines(kase.stdout));
-        assert.equal(result.stderr, lines(kase.stderr));
+        assert.equal(diagnostics(result.stderr), lines(kase.stderr));
         return result;
       };
       scan();
