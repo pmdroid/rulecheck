@@ -173,7 +173,15 @@ fn installed_check_loads_rules_from_another_repository_without_running_its_code(
     let before = snapshot(root);
     let installed = snapshot(&install.root().join("bin"));
 
-    expect(&install.run(root, &["check"]), 0, "");
+    assert_eq!(
+        expect(&install.run(root, &["check"]), 0, ""),
+        "PASS [config/no-legacy-mode]\n"
+    );
+    assert_eq!(
+        expect(&install.run(root, &["check", "--tui"]), 0, ""),
+        "PASS [config/no-legacy-mode]\n",
+        "redirected output must never open a TUI"
+    );
     expect(&install.run(root, &["test"]), 0, "2 fixtures passed\n");
     expect(&install.run(root, &["list"]), 0, "config/no-legacy-mode\n");
     expect(&install.run(root, &["validate"]), 0, "");
@@ -202,7 +210,10 @@ fn installed_check_loads_rules_from_another_repository_without_running_its_code(
 
     let candidate = root.join("config/app.toml");
     fs::write(&candidate, "name = \"app\"\nlegacy_mode = true\n").unwrap();
-    expect(&install.run(root, &["check"]), 1, FINDING);
+    assert_eq!(
+        expect(&install.run(root, &["check"]), 1, FINDING),
+        "FAIL [config/no-legacy-mode]\n"
+    );
     expect(
         &install.run(elsewhere, &["check", "--root", root_arg]),
         1,
@@ -307,7 +318,9 @@ fn installed_check_writes_a_json_result_even_when_the_build_fails() {
         "name = \"app\"\nlegacy_mode = true\n",
     )
     .unwrap();
-    let result = json_result(&install.run(root, &["check", "--format", "json"]), 1);
+    let checked = install.run(root, &["check", "--format", "json"]);
+    let result = json_result(&checked, 1);
+    assert_eq!(checked.stderr, b"FAIL [config/no-legacy-mode]\n");
     assert_eq!(
         result["tools"],
         serde_json::json!({ "builder": builder, "evaluator": evaluator })

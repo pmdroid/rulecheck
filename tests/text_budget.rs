@@ -172,7 +172,10 @@ fn overlapping_scopes_read_each_file_once() {
         text_rule("three/no-marker", &["**/*.txt"]),
     ]);
     let (stdout, stderr) = run(cli(&["check", "--text-budget", "1"], &rules, root), 1);
-    assert_eq!(stderr, "");
+    assert_eq!(
+        stderr,
+        "FAIL [one/no-marker]\nFAIL [three/no-marker]\nFAIL [two/no-marker]\n"
+    );
     assert_eq!(
         stdout,
         "shared/a.txt:1:1: [one/no-marker] Remove the marker.\n\
@@ -233,7 +236,9 @@ fn disjoint_scopes_each_fit_but_stop_together_with_partial_findings() {
     );
     assert_eq!(
         stderr,
-        format!("[web/no-marker] {unevaluated}\n[zz/no-forbidden] {unevaluated}\n{stop}")
+        format!(
+            "FAIL [api/no-marker]\nNOT CHECKED [web/no-marker]\nNOT CHECKED [zz/no-forbidden]\n[web/no-marker] {unevaluated}\n[zz/no-forbidden] {unevaluated}\n{stop}"
+        )
     );
 
     let (result, json_stderr) = json_check(&["check", "--text-budget", "1"], &rules, root, 2);
@@ -341,7 +346,7 @@ fn empty_scopes_are_still_reported_beside_a_budget_stop() {
     let (_, stderr) = run(cli(&["check", "--text-budget", "1"], &rules, root), 2);
     assert!(
         stderr.starts_with(
-            "[none/no-marker] empty text scope: track a matching file or update the rule's path globs\n"
+            "FAIL [api/no-marker]\nERROR [none/no-marker]\nNOT CHECKED [web/no-marker]\n[none/no-marker] empty text scope: track a matching file or update the rule's path globs\n"
         ),
         "{stderr}"
     );

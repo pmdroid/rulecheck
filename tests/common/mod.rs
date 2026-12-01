@@ -187,3 +187,25 @@ fn check(root: &Value, schema: &Value, value: &Value, at: &str, errors: &mut Vec
     }
     errors.extend(reasons.into_iter().map(|reason| format!("{at}: {reason}")));
 }
+
+/// Keep diagnostic assertions independent of the separate per-rule status lines.
+#[allow(dead_code)]
+pub fn without_rule_status(stderr: &str) -> String {
+    stderr
+        .split_inclusive('\n')
+        .filter(|line| {
+            ![
+                "PASS",
+                "PASS (within baseline)",
+                "FAIL",
+                "ERROR",
+                "NOT CHECKED",
+            ]
+            .iter()
+            .any(|status| {
+                line.strip_prefix(status)
+                    .is_some_and(|rest| rest.starts_with(" [") && rest.ends_with("]\n"))
+            })
+        })
+        .collect()
+}
