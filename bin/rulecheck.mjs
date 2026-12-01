@@ -32,7 +32,7 @@ const HELP = `\
 rulecheck: deterministic repository checks
 
   rulecheck check [--root DIR] [--commit SHA | --untracked] [--id-prefix PREFIX] [--all-matches]
-                  [--text-budget MIB] [--baseline FILE [--strict-baseline]] [--format human|json]
+                  [--text-budget MIB] [--baseline FILE [--strict-baseline]] [--format human|json] [--verbose]
                      Build policy from .rulecheck/rules/**/*.rule.ts and scan the checkout
   rulecheck baseline [--root DIR] [--commit SHA | --untracked] [--id-prefix PREFIX]
                   [--text-budget MIB] [--baseline FILE [--write]]
@@ -62,6 +62,7 @@ rules' entries change. A relative FILE is resolved from the current directory.
 expect no violation, since such a rule passes even if it never matches.
 Rules are parsed as static data by the builder ${builderPlace}; rule modules are never executed.
 The low-level evaluator that reads policy from stdin is ${installedEvaluator}.
+check --verbose prints one final status per selected rule to stderr.
 check --format json writes one versioned result document (schema/result-v1.json) to stdout.
 list --format json writes every rule's ID, kind, tags, provenance and remediation.
 The builder and the evaluator each stop after ${timeout / 1000} s.
@@ -75,7 +76,7 @@ const ROOT_HINT = "run from the checkout root or pass --root";
 const UNTRACKED_COMMIT = "--untracked applies to working-tree checks only; "
   + "a commit has no untracked files, so drop --untracked or --commit";
 // Flags that take no value; every other flag takes exactly one.
-const SWITCHES = ["--untracked", "--all-matches", "--strict-baseline", "--write", "--strict-fixtures"];
+const SWITCHES = ["--verbose", "--untracked", "--all-matches", "--strict-baseline", "--write", "--strict-fixtures"];
 const MAX_TEXT_BUDGET = 1024;
 const TEXT_BUDGET_HINT = `--text-budget requires a whole number of MiB from 1 to ${MAX_TEXT_BUDGET} (default 64)`;
 
@@ -88,7 +89,7 @@ function parse(command, args) {
   const options = new Map();
   const allowed = command === "validate" ? ["--root", "--commit"] : ["--root", "--commit", "--id-prefix"];
   if (command === "check") {
-    allowed.push("--format", "--untracked", "--all-matches", "--text-budget", "--baseline", "--strict-baseline");
+    allowed.push("--format", "--verbose", "--untracked", "--all-matches", "--text-budget", "--baseline", "--strict-baseline");
   }
   if (command === "list") allowed.push("--format");
   if (command === "baseline") allowed.push("--untracked", "--text-budget", "--baseline", "--write");
@@ -263,6 +264,7 @@ function main(argv) {
 
   const evaluate = [command, ...(["check", "baseline"].includes(command) ? source : [])];
   if (options.has("--id-prefix")) evaluate.push("--id-prefix", options.get("--id-prefix"));
+  if (options.has("--verbose")) evaluate.push("--verbose");
   if (options.has("--untracked")) evaluate.push("--untracked");
   if (options.has("--all-matches")) evaluate.push("--all-matches");
   if (options.has("--text-budget")) evaluate.push("--text-budget", options.get("--text-budget"));

@@ -236,6 +236,15 @@ fn disjoint_scopes_each_fit_but_stop_together_with_partial_findings() {
         format!("[web/no-marker] {unevaluated}\n[zz/no-forbidden] {unevaluated}\n{stop}")
     );
 
+    let (verbose_stdout, verbose_stderr) = run(
+        cli(&["check", "--text-budget", "1", "--verbose"], &rules, root),
+        2,
+    );
+    assert_eq!(verbose_stdout, stdout);
+    assert!(verbose_stderr.starts_with(
+        "FAIL [api/no-marker]\nNOT CHECKED [web/no-marker]\nNOT CHECKED [zz/no-forbidden]\n"
+    ));
+
     let (result, json_stderr) = json_check(&["check", "--text-budget", "1"], &rules, root, 2);
     assert_eq!(json_stderr, stderr);
     assert_eq!(result["outcome"], "error");

@@ -586,3 +586,53 @@ fn reproduction_builds_twice_and_compares_results() {
     ]);
     assert_eq!(output.status.code(), Some(2));
 }
+
+#[test]
+fn verbose_reports_unjudgeable_rules_without_changing_json() {
+    let repo = repo();
+    let root = repo.path();
+    write(root, "app.txt", b"clean\n");
+    commit(root);
+    let policy = policy(&[
+        text_rule("test/no-bad", &["app.txt"], "literal", "bad"),
+        text_rule("test/empty", &["missing.txt"], "literal", "bad"),
+    ]);
+    let (quiet, _) = check_json(&[], &policy, root, 2);
+    let (verbose, stderr) = check_json(&["--verbose"], &policy, root, 2);
+    assert_eq!(verbose, quiet);
+    assert!(stderr.contains("PASS [test/no-bad]\n"), "{stderr}");
+    assert!(stderr.contains("ERROR [test/empty]\n"), "{stderr}");
+
+    let (_, stderr) = check_json(&["--verbose", "--id-prefix", "test/no-"], &policy, root, 0);
+    assert_eq!(stderr, "PASS [test/no-bad]\n");
+}
+
+#[test]
+fn verbose_distinguishes_findings_allowed_by_the_baseline() {
+    let repo = repo();
+    let root = repo.path();
+    write(root, "app.txt", b"bad\n");
+    commit(root);
+    let policy = policy(&[text_rule("test/no-bad", &["app.txt"], "literal", "bad")]);
+    let baseline = cli(&["baseline"], &policy, root);
+    assert!(baseline.status.success(), "{baseline:?}");
+    write(root, "baseline.json", &baseline.stdout);
+
+    let args = ["--verbose", "--baseline", "baseline.json"];
+    let (_, stderr) = check_json(&args, &policy, root, 0);
+    assert_eq!(stderr, "PASS (within baseline) [test/no-bad]\n");
+
+    write(root, "app.txt", b"clean\n");
+    let (_, stderr) = check_json(
+        &[
+            "--verbose",
+            "--baseline",
+            "baseline.json",
+            "--strict-baseline",
+        ],
+        &policy,
+        root,
+        1,
+    );
+    assert!(stderr.contains("FAIL [test/no-bad]\n"), "{stderr}");
+}

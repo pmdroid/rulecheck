@@ -15,6 +15,7 @@ use policy::{CompiledRule, Expect, Location, Result};
 use repository::{DEFAULT_TEXT_BUDGET_MIB, Finding, MAX_TEXT_BUDGET_MIB, Matches, Partial, Report};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -39,12 +40,13 @@ rulecheck: deterministic repository checks
   rulecheck test [--id-prefix PREFIX] [--strict-fixtures]
                                             Check exact fixture expectations
   rulecheck check [--root DIR] [--commit SHA | --untracked] [--id-prefix PREFIX] [--all-matches]
-                  [--text-budget MIB] [--baseline FILE [--strict-baseline]] [--format human|json]
+                  [--text-budget MIB] [--baseline FILE [--strict-baseline]] [--format human|json] [--verbose]
                                             Scan a checkout or exact Git commit
   rulecheck baseline [--root DIR] [--commit SHA | --untracked] [--id-prefix PREFIX]
                   [--text-budget MIB] [--baseline FILE [--write]]
                                             Record existing finding counts
 
+--verbose prints one final status per selected rule to stderr.
 --untracked adds non-ignored untracked files to a working-tree check.
 --all-matches reports every match instead of the first per rule and file; a
 syntax rule is counted only with selector matches: \"all\", otherwise it exits 2.
@@ -109,6 +111,7 @@ struct Options {
     strict_baseline: bool,
     write: bool,
     strict_fixtures: bool,
+    verbose: bool,
 }
 
 fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8> {
@@ -144,6 +147,7 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8> {
     let mut strict_baseline = false;
     let mut write = false;
     let mut strict_fixtures = false;
+    let mut verbose = false;
     while let Some(flag) = args.next() {
         match flag.to_str() {
             Some("--root") if scans && root.is_none() => {
@@ -196,6 +200,7 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8> {
                     .ok_or("--id-prefix requires a nonempty UTF-8 prefix")?;
                 prefix = Some(value);
             }
+            Some("--verbose") if command == "check" && !verbose => verbose = true,
             Some("--format") if matches!(command, "check" | "list") && format.is_none() => {
                 format = match args.next().as_ref().and_then(|value| value.to_str()) {
                     Some("human") => Some(Format::Human),
@@ -230,6 +235,7 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8> {
         strict_baseline,
         write,
         strict_fixtures,
+        verbose,
     };
 
     match command {
@@ -388,6 +394,56 @@ fn shown<'r, 'a>(report: &'r Report<'a>, comparison: &Option<Comparison>) -> Vec
         .collect()
 }
 
+/// The scan walks files once, so report rule outcomes after it finishes,
+/// without interleaving status lines with findings or machine-readable stdout.
+fn print_rule_statuses(
+    options: &Options,
+    selected: &[&CompiledRule],
+    report: &Report,
+    comparison: &Option<Comparison>,
+) {
+    let errors: BTreeSet<_> = report
+        .empty_scopes
+        .iter()
+        .copied()
+        .chain(report.empty_consistency.iter().map(|(id, _)| *id))
+        .chain(report.missing_anchors.iter().copied())
+        .chain(report.evaluation.affected.iter().copied())
+        .collect();
+    let unevaluated: BTreeSet<_> = report
+        .partial
+        .iter()
+        .flat_map(|partial| partial.unevaluated.iter().copied())
+        .collect();
+    let findings: BTreeSet<_> = report.findings.iter().map(|finding| finding.id).collect();
+    let violations: BTreeSet<_> = shown(report, comparison)
+        .into_iter()
+        .map(|finding| finding.id)
+        .chain(
+            comparison
+                .iter()
+                .filter(|_| options.strict_baseline)
+                .flat_map(|comparison| comparison.loose.iter().map(|group| group.id.as_str())),
+        )
+        .collect();
+
+    for rule in selected {
+        let id = rule.id.as_str();
+        let status = if errors.contains(id) {
+            "ERROR"
+        } else if unevaluated.contains(id) || (options.baseline.is_some() && comparison.is_none()) {
+            "NOT CHECKED"
+        } else if violations.contains(id) {
+            "FAIL"
+        } else if findings.contains(id) {
+            "PASS (within baseline)"
+        } else {
+            "PASS"
+        };
+        eprintln!("{status} [{id}]");
+    }
+}
+
 fn sha256(bytes: &[u8]) -> String {
     format!("sha256:{:x}", Sha256::digest(bytes))
 }
@@ -446,6 +502,11 @@ fn check(options: &Options) -> Result<u8> {
             };
             Ok((report, comparison))
         });
+    if options.verbose
+        && let (Ok(selected), Ok((report, comparison))) = (&selected, &judged)
+    {
+        print_rule_statuses(options, selected, report, comparison);
+    }
     // Lines about counts that differ from the baseline. Human output prints
     // violations on stdout with the findings; JSON keeps stdout for the
     // document, so they all go to stderr. A strict check also fails on a
