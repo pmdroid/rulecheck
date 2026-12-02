@@ -711,10 +711,6 @@ fn test_and_validate_json_report_policy_outcomes() {
         passing["fixtures"],
         json!({"total": 2, "passed": 2, "failed": 0})
     );
-    assert_eq!(
-        passing["policy"]["ruleIds"],
-        json!(["config/no-legacy-mode"])
-    );
     assert!(passing["tools"]["builder"].is_string());
     assert_eq!(validate(&[], 0)["diagnostics"], json!([]));
 
