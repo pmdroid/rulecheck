@@ -1,0 +1,119 @@
+name: Stage CLI archives
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing Rust release tag for the draft
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rulecheck-cli-archives-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository == 'pmdroid/rulecheck' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      commit: ${{ steps.release.outputs.commit }}
+      release-id: ${{ steps.release.outputs.release-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify draft and release commit
+        id: release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^rust-v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Expected a stable Rust tag, such as rust-v0.1.1."
+            exit 1
+          fi
+          commit=$(git rev-parse --verify "refs/tags/$RELEASE_TAG^{commit}")
+          if ! git merge-base --is-ancestor "$commit" "$GITHUB_SHA"; then
+            echo "::error::The Rust release commit must be on main."
+            exit 1
+          fi
+          releases=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100")
+          if ! release_id=$(jq -er --arg tag "$RELEASE_TAG" \
+            '[.[][] | select(.draft and (.prerelease | not) and .tag_name == $tag)]
+             | select(length == 1) | .[0].id' <<< "$releases"); then
+            echo "::error::Create a stable draft release for $RELEASE_TAG before staging archives."
+            exit 1
+          fi
+          printf 'commit=%s\nrelease-id=%s\n' "$commit" "$release_id" >> "$GITHUB_OUTPUT"
+
+  archives:
+    needs: verify
+    uses: ./.github/workflows/release-archives.yml
+    with:
+      tag: ${{ inputs.tag }}
+      commit: ${{ needs.verify.outputs.commit }}
+
+  upload:
+    needs: [verify, archives]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: rulecheck-release-archives
+          path: dist
+      - name: Attach archives to the draft
+        shell: bash
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_ID: ${{ needs.verify.outputs.release-id }}
+          RELEASE_COMMIT: ${{ needs.verify.outputs.commit }}
+        run: |
+          sha256sum --strict -c SHA256SUMS
+          tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/refs/tags/$RELEASE_TAG" --jq .sha)
+          if [[ "$tagged" != "$RELEASE_COMMIT" ]]; then
+            echo "::error::The tag no longer points to the built commit."
+            exit 1
+          fi
+          release=$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID")
+          if ! jq -e --arg tag "$RELEASE_TAG" '.draft and (.prerelease | not) and .tag_name == $tag' <<< "$release" >/dev/null; then
+            echo "::error::The verified release must still be a stable draft for $RELEASE_TAG."
+            exit 1
+          fi
+          missing=()
+          for asset in *.tar.gz *.tar.gz.sha256 SHA256SUMS; do
+            checksum=$(sha256sum "$asset")
+            digest="sha256:${checksum%% *}"
+            if jq -e --arg name "$asset" 'any(.assets[]; .name == $name)' <<< "$release" >/dev/null; then
+              if ! jq -e --arg name "$asset" --arg digest "$digest" \
+                'any(.assets[]; .name == $name and .state == "uploaded" and .digest == $digest)' <<< "$release" >/dev/null; then
+                echo "::error::The existing $asset does not match the verified build."
+                exit 1
+              fi
+            else
+              missing+=("$asset")
+            fi
+          done
+          for asset in "${missing[@]}"; do
+            checksum=$(sha256sum "$asset")
+            curl --fail-with-body --silent --show-error \
+              --header "Authorization: Bearer $GH_TOKEN" \
+              --header "Content-Type: application/octet-stream" \
+              --data-binary "@$asset" \
+              "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=$asset" |
+              jq -e --arg name "$asset" --arg digest "sha256:${checksum%% *}" \
+                '.name == $name and .state == "uploaded" and .digest == $digest' >/dev/null
+          done

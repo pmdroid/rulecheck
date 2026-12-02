@@ -77,11 +77,14 @@ add a GitHub Actions trusted publisher for **`pmdroid/rulecheck`**, workflow
 GitHub. After the first successful OIDC release, enable **Trusted Publishing Only**
 in the crate settings and revoke any bootstrap token you no longer need.
 
-Bump the version in `Cargo.toml` and update `Cargo.lock` in a PR. After CI
-passes and the PR is merged, publish a GitHub Release from that commit on
-`main` tagged `rust-v<version>` (for example, `rust-v0.1.1`). The workflow
-verifies and publishes that version directly to crates.io. An `sdk-v` release
-does not publish the crate.
+Bump the version in `Cargo.toml` and update `Cargo.lock` in a PR. After it
+merges, push a `rust-v<version>` tag at the version commit on `main` and create
+a stable draft GitHub Release for that tag. Run **Stage CLI archives** on
+`main` with the release tag as input. Publish the draft after the workflow
+succeeds and the draft shows both archives, their checksum files, and
+`SHA256SUMS`. GitHub locks the tag and assets at publication, and the existing
+workflow publishes the crate to crates.io. Publish an `sdk-v` release to stage
+the SDK on npm.
 
 ## Documentation
 
