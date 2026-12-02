@@ -1,0 +1,40 @@
+specVersion: "0.1"
+description: Rust formatting, Clippy and the test suite, the SDK typecheck, and the Node contract tests pass before a pull request. GitHub CI runs the same checks plus the reproduction, docs and packaging jobs before a merge.
+retry:
+  maxFailedAttemptsPerItem: 3
+  scope: task
+setup:
+  - id: install
+    exec: ["npm", "ci", "--ignore-scripts", "--no-audit"]
+    timeoutSeconds: 600
+items:
+  - id: format
+    kind: command
+    gate: beforePR
+    exec: ["cargo", "fmt", "--all", "--", "--check"]
+    timeoutSeconds: 300
+    paths: ["**/*.rs", "Cargo.toml", "rustfmt.toml"]
+  - id: clippy
+    kind: command
+    gate: beforePR
+    exec: ["cargo", "clippy", "--locked", "--all-targets", "--all-features", "--", "-D", "warnings"]
+    timeoutSeconds: 1200
+    paths: ["src/**", "tests/**", "Cargo.toml", "Cargo.lock"]
+  - id: test
+    kind: command
+    gate: beforePR
+    exec: ["cargo", "test", "--locked", "--all-targets", "--all-features"]
+    timeoutSeconds: 1800
+    paths: ["src/**", "tests/**", "schema/**", "Cargo.toml", "Cargo.lock"]
+  - id: typecheck
+    kind: command
+    gate: beforePR
+    exec: ["bash", "-c", "npm run typecheck && bash tools/test-sdk.sh"]
+    timeoutSeconds: 900
+    paths: ["sdk/**", "tools/**", "tests/**/*.mjs", "package.json", "package-lock.json", "tsconfig*.json"]
+  - id: node-tests
+    kind: command
+    gate: beforePR
+    exec: ["bash", "-c", "cargo build --locked && node --test tests/cookbook.test.mjs tests/conformance.test.mjs"]
+    timeoutSeconds: 1500
+    paths: ["src/**", "sdk/**", "schema/**", "tests/**", "tools/**", "docs/**"]
