@@ -26,7 +26,7 @@ Keep `rulecheck` and `rulecheck-evaluator` in the same directory. The frontend r
 
 ## Provenance
 
-The release workflow builds only when the release tag matches the `Cargo.toml` version and resolves to a commit on `main`. It refuses to upload if the tag has moved since the build, and it never replaces an asset that already exists. `PROVENANCE.json` in each archive records the tag, the full commit SHA, the target, the `rustc` version, the SHA-256 of `Cargo.lock` and the SHA-256 of every packaged file. Archives are reproducible: entries are sorted, owned by `0:0` and dated with the commit time, so rebuilding the same commit with the same toolchain gives the same bytes.
+The release workflow builds only when the release tag matches the `Cargo.toml` version and resolves to a commit on `main`. It attaches the verified archives to the draft release. GitHub makes the assets immutable when the release is published. `PROVENANCE.json` in each archive records the tag, the full commit SHA, the target, the `rustc` version, the SHA-256 of `Cargo.lock` and the SHA-256 of every packaged file. Archives are reproducible: entries are sorted, owned by `0:0` and dated with the commit time, so rebuilding the same commit with the same toolchain gives the same bytes.
 
 ## Direct download
 
