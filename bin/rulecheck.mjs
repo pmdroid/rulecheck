@@ -37,11 +37,11 @@ rulecheck: deterministic repository checks
   rulecheck baseline [--root DIR] [--commit SHA | --untracked] [--id-prefix PREFIX]
                   [--text-budget MIB] [--baseline FILE [--write]]
                      Record the finding counts of a complete scan as a baseline
-  rulecheck test [--root DIR] [--commit SHA] [--id-prefix PREFIX] [--strict-fixtures]
+  rulecheck test [--root DIR] [--commit SHA] [--id-prefix PREFIX] [--strict-fixtures] [--format human|json]
                      Run the rule fixtures
   rulecheck list [--root DIR] [--commit SHA] [--id-prefix PREFIX] [--format human|json]
                      List rule IDs, or with json the rule inventory (schema/inventory-v1.json)
-  rulecheck validate [--root DIR] [--commit SHA] [--strict-fixtures]
+  rulecheck validate [--root DIR] [--commit SHA] [--strict-fixtures] [--format human|json]
                      Build and validate the policy
   rulecheck schema   Print the version 1 JSON schema
   rulecheck help     Print this help
@@ -92,7 +92,7 @@ function parse(command, args) {
   if (command === "check") {
     allowed.push("--format", "--tui", "--untracked", "--all-matches", "--text-budget", "--baseline", "--strict-baseline");
   }
-  if (command === "list") allowed.push("--format");
+  if (["list", "test", "validate"].includes(command)) allowed.push("--format");
   if (command === "baseline") allowed.push("--untracked", "--text-budget", "--baseline", "--write");
   if (command === "test" || command === "validate") allowed.push("--strict-fixtures");
   for (let index = 0; index < args.length; index += 1) {
@@ -180,10 +180,26 @@ function spawnError(result) {
     : `cannot start ${evaluator}: ${result.error.message}`;
 }
 
-// A check result that the evaluator could not write, in the schema/result-v1.json
-// shape. Unknown values stay null; the policy was never evaluated.
-function errorResult(env, builder, options, messages) {
+// A result for a failure before the evaluator could write one.
+function errorResult(command, env, builder, options, messages) {
   const version = spawnSync(evaluator, ["--version"], { env, encoding: "utf8", timeout });
+  const tools = { builder, evaluator: version.status === 0 ? version.stdout.trim() : `rulecheck (${evaluator})` };
+  const error = { exitCode: 2, outcome: "error", tools };
+  if (command === "test") {
+    return {
+      ...error, testResultVersion: 1, policy: null, fixtures: { total: 0, passed: 0, failed: 0 },
+      mismatches: [], uncoveredRuleIds: [], diagnostics: messages,
+    };
+  }
+  if (command === "validate") {
+    const diagnostics = messages.map((message) => {
+      const location = /^rulecheck build: (.+?):(\d+):(\d+): /.exec(message);
+      if (!location) return { message };
+      const [, file, line, column] = location;
+      return { message, file, line: Number(line), column: Number(column) };
+    });
+    return { ...error, validateResultVersion: 1, diagnostics };
+  }
   const commit = options.get("--commit") ?? null;
   return {
     command: "check",
@@ -202,7 +218,7 @@ function errorResult(env, builder, options, messages) {
       ...(options.has("--baseline") ? { baselineSha256: null } : {}),
       ...(options.has("--strict-baseline") ? { strictBaseline: true } : {}),
     },
-    tools: { builder, evaluator: version.status === 0 ? version.stdout.trim() : `rulecheck (${evaluator})` },
+    tools,
   };
 }
 
@@ -237,11 +253,19 @@ function main(argv) {
   const options = parse(command, args);
   const root = resolve(options.get("--root") ?? ".");
   const commit = options.get("--commit");
-  // Only check wraps its JSON in a result document; list prints the evaluator's inventory as is.
-  const inventory = command === "list" && options.get("--format") === "json";
-  const json = command === "check" && options.get("--format") === "json";
-  if (!commit) checkRoot(root, env);
-  const builderVersion = checkTypeScript();
+  const formatJson = options.get("--format") === "json";
+  const versionKey = { check: "resultVersion", test: "testResultVersion", validate: "validateResultVersion" }[command];
+  const json = formatJson && Boolean(versionKey);
+  let builderVersion = null;
+  try {
+    if (!commit) checkRoot(root, env);
+    builderVersion = checkTypeScript();
+  } catch (error) {
+    if (json && command !== "check") {
+      writeJson(errorResult(command, env, builderVersion, options, [error.message]));
+    }
+    throw error;
+  }
 
   const source = ["--root", root, ...(commit ? ["--commit", commit] : [])];
   const build = spawnSync(process.execPath, [builder, ...source], {
@@ -258,7 +282,7 @@ function main(argv) {
     const message = `could not build policy from ${rules}${build.error ? `: ${build.error.message}` : ""}`;
     if (json) {
       const lines = build.stderr?.toString().split("\n").filter((line) => line.trim()) ?? [];
-      writeJson(errorResult(env, builderVersion, options, [...lines, message]));
+      writeJson(errorResult(command, env, builderVersion, options, [...lines, message]));
     }
     return fail(message);
   }
@@ -272,7 +296,7 @@ function main(argv) {
   for (const flag of ["--tui", "--strict-baseline", "--write", "--strict-fixtures"]) {
     if (options.has(flag)) evaluate.push(flag);
   }
-  if (json || inventory) evaluate.push("--format", "json");
+  if (formatJson) evaluate.push("--format", "json");
   const interactive = options.has("--tui") && !json && process.stdout.isTTY && process.stderr.isTTY
     && process.env.TERM && process.env.TERM !== "dumb";
   const result = spawnSync(evaluator, evaluate, {
@@ -296,9 +320,9 @@ function main(argv) {
   } catch {
     // Reported below as an error result.
   }
-  if (document?.resultVersion !== 1 || document.exitCode !== code) {
+  if (document?.[versionKey] !== 1 || document.exitCode !== code) {
     const message = code === null ? spawnError(result) : `${evaluator} did not write a version 1 result`;
-    writeJson(errorResult(env, builderVersion, options, [message]));
+    writeJson(errorResult(command, env, builderVersion, options, [message]));
     return fail(message);
   }
   document.tools.builder = builderVersion;

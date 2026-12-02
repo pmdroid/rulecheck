@@ -1,3 +1,5 @@
+mod common;
+
 use serde_json::json;
 use std::fs;
 use std::io::Write;
@@ -46,7 +48,7 @@ fn build(root: &Path) -> Output {
 
 /// Runs the shipped `bin/rulecheck.mjs` wrapper from a throwaway installation laid
 /// out like a Rulecheck checkout, so it uses this build's evaluator.
-fn installed_check(root: &Path) -> Output {
+fn installed(root: &Path, args: &[&str]) -> Output {
     let install = tempfile::tempdir().unwrap();
     let dir = install.path();
     for path in ["bin", "tools", "target/release"] {
@@ -67,7 +69,8 @@ fn installed_check(root: &Path) -> Output {
     .unwrap();
     Command::new("node")
         .arg(dir.join("bin/rulecheck.mjs"))
-        .args(["check", "--root"])
+        .args(args)
+        .arg("--root")
         .arg(root)
         .env_remove("RULECHECK_WRAPPER_ACTIVE")
         .output()
@@ -644,7 +647,10 @@ fn build_and_check_the_demo_end_to_end() {
     expect(&output, 0);
     assert_eq!(output.stdout, build(root).stdout);
     let policy = output.stdout;
-    expect(&cli(&["validate"], &policy, root), 0);
+    let output = cli(&["validate"], &policy, root);
+    expect(&output, 0);
+    assert!(output.stdout.is_empty());
+    assert!(output.stderr.is_empty());
 
     let output = cli(&["schema"], b"", root);
     expect(&output, 0);
@@ -671,6 +677,109 @@ fn build_and_check_the_demo_end_to_end() {
     let output = cli(&["check"], b"{\"version\":42,\"rules\":[]}", root);
     expect(&output, 2);
     assert!(String::from_utf8_lossy(&output.stderr).contains("unsupported policy version 42"));
+}
+
+#[test]
+fn test_and_validate_json_report_policy_outcomes() {
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    git(root, &["init", "-q"]);
+    let rule = root.join(".rulecheck/rules/demo.rule.ts");
+    fs::create_dir_all(rule.parent().unwrap()).unwrap();
+    fs::write(&rule, LITERAL_RULE).unwrap();
+    let head = commit(root);
+
+    let test = |args: &[&str], code| {
+        let output = installed(root, &[&["test", "--format", "json"][..], args].concat());
+        result_document(&output, code, include_str!("../schema/test-result-v1.json"))
+    };
+    let validate = |args: &[&str], code| {
+        let output = installed(
+            root,
+            &[&["validate", "--format", "json"][..], args].concat(),
+        );
+        result_document(
+            &output,
+            code,
+            include_str!("../schema/validate-result-v1.json"),
+        )
+    };
+
+    let passing = test(&["--commit", &head, "--strict-fixtures"], 0);
+    assert_eq!(passing["outcome"], "pass");
+    assert_eq!(
+        passing["fixtures"],
+        json!({"total": 2, "passed": 2, "failed": 0})
+    );
+    assert_eq!(
+        passing["policy"]["ruleIds"],
+        json!(["config/no-legacy-mode"])
+    );
+    assert!(passing["tools"]["builder"].is_string());
+    assert_eq!(validate(&[], 0)["diagnostics"], json!([]));
+
+    fs::write(
+        &rule,
+        LITERAL_RULE.replace("line: 2, column: 1", "line: 2, column: 2"),
+    )
+    .unwrap();
+    let failing = test(&[], 1);
+    assert_eq!(failing["outcome"], "fail");
+    assert_eq!(
+        failing["fixtures"],
+        json!({"total": 2, "passed": 1, "failed": 1})
+    );
+    let mismatches = failing["mismatches"].as_array().unwrap();
+    assert_eq!(mismatches.len(), 1);
+    assert_eq!(mismatches[0]["ruleId"], "config/no-legacy-mode");
+    assert_eq!(mismatches[0]["fixture"], 2);
+
+    let negative_only = LITERAL_RULE
+        .replace("value: legacySetting", "value: \"never\"")
+        .replace("expect: { line: 2, column: 1 }", "expect: null");
+    fs::write(&rule, negative_only).unwrap();
+    assert_eq!(test(&[], 0)["uncoveredRuleIds"], json!([]));
+    let uncovered = test(&["--strict-fixtures"], 1);
+    assert_eq!(
+        uncovered["uncoveredRuleIds"],
+        json!(["config/no-legacy-mode"])
+    );
+    assert_eq!(uncovered["fixtures"]["failed"], 0);
+    assert_eq!(
+        validate(&["--strict-fixtures"], 1)["diagnostics"][0]["ruleId"],
+        "config/no-legacy-mode"
+    );
+
+    fs::write(
+        &rule,
+        LITERAL_RULE.replace("line: 2, column: 1", "line: 2, col: 1"),
+    )
+    .unwrap();
+    let error = test(&[], 2);
+    assert_eq!(error["outcome"], "error");
+    assert!(error["policy"].is_null());
+    let location = ".rulecheck/rules/demo.rule.ts:16:26";
+    assert!(error["diagnostics"][0].as_str().unwrap().contains(location));
+    let invalid = validate(&[], 2);
+    assert_eq!(invalid["outcome"], "error");
+    let diagnostic = &invalid["diagnostics"][0];
+    assert_eq!(diagnostic["file"], ".rulecheck/rules/demo.rule.ts");
+    assert_eq!(diagnostic["line"], 16);
+    assert_eq!(diagnostic["column"], 26);
+    for command in ["test", "validate"] {
+        let output = installed(root, &[command, "--format", "json", "--unknown"]);
+        expect(&output, 2);
+        assert!(output.stdout.is_empty());
+    }
+}
+
+fn result_document(output: &Output, code: i32, schema: &str) -> serde_json::Value {
+    expect(output, code);
+    let document = serde_json::from_slice(&output.stdout).unwrap();
+    let errors = common::violations(&serde_json::from_str(schema).unwrap(), &document);
+    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(document["exitCode"], code);
+    document
 }
 
 #[test]
@@ -733,7 +842,7 @@ fn working_tree_builder_rejects_non_regular_rule_entries() {
     fs::write(root.join("outside/b.rule.ts"), EXAMPLE).unwrap();
     git(root, &["add", "-A"]);
     expect(&build(root), 0);
-    expect(&installed_check(root), 0);
+    expect(&installed(root, &["check"]), 0);
 
     // A symlink target, or None for a FIFO.
     let cases = [
@@ -756,7 +865,7 @@ fn working_tree_builder_rejects_non_regular_rule_entries() {
         }
         let expected =
             format!(".rulecheck/rules/{name}: expected a regular file or directory, not a {kind}");
-        for output in [build(root), installed_check(root)] {
+        for output in [build(root), installed(root, &["check"])] {
             expect(&output, 2);
             assert!(output.stdout.is_empty(), "{output:?}");
             let error = String::from_utf8_lossy(&output.stderr);
