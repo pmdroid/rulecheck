@@ -9,9 +9,9 @@ The installed `rulecheck` command builds policy from `.rulecheck/rules/**/*.rule
 | --- | --- |
 | `rulecheck check [--root DIR] [--commit SHA \| --untracked] [--all-matches] [--text-budget MIB] [--baseline FILE [--strict-baseline]] [--format human\|json] [--tui]` | Scan working-tree files tracked by Git (plus non-ignored untracked files with `--untracked`), or inspect exact committed blobs. With `--baseline`, report only counts above the [baseline](../baselines/). |
 | `rulecheck baseline [--root DIR] [--commit SHA \| --untracked] [--text-budget MIB] [--baseline FILE [--write]]` | Record the all-match counts of a complete scan as a [baseline](../baselines/), to stdout or with `--write` to `FILE`. |
-| `rulecheck test [--root DIR] [--commit SHA] [--strict-fixtures]` | Run rule fixtures. `--strict-fixtures` also fails rules with no [positive fixture](../authoring/#strict-fixture-coverage). |
+| `rulecheck test [--root DIR] [--commit SHA] [--strict-fixtures] [--format human\|json]` | Run rule fixtures. `--strict-fixtures` also fails rules with no [positive fixture](../authoring/#strict-fixture-coverage). |
 | `rulecheck list [--root DIR] [--commit SHA] [--format human\|json]` | List rule IDs in sorted order, or with `--format json` the [rule inventory](#rule-inventory). |
-| `rulecheck validate [--root DIR] [--commit SHA] [--strict-fixtures]` | Check policy syntax, rule IDs, globs, and patterns. `--strict-fixtures` also fails rules with no positive fixture. |
+| `rulecheck validate [--root DIR] [--commit SHA] [--strict-fixtures] [--format human\|json]` | Check policy syntax, rule IDs, globs, and patterns. `--strict-fixtures` also fails rules with no positive fixture. |
 | `rulecheck schema` | Print the v1 schema. |
 | `rulecheck help` | Print usage to stdout and exit 0. `-h` and `--help` do the same. |
 
@@ -24,6 +24,10 @@ The installed `rulecheck` command builds policy from `.rulecheck/rules/**/*.rule
 | 2 | Could not judge, such as an invalid rule file, a builder failure, unreadable text, a file in a syntax rule's scope that doesn't parse, a text or syntax rule matching no files, a syntax rule without `matches: "all"` selected with `--all-matches`, a scan that stopped at its [text budget](#scan-budget) with partial findings, or a baseline that is missing, invalid, not canonical, or recorded for other match semantics. `baseline` also exits 2 instead of recording an incomplete scan. |
 
 Findings and fixture mismatches go to stdout, one per line. Exit 2 diagnostics go to stderr. `validate` prints nothing on success, and `test` prints a count such as `4 fixtures passed`. Running `rulecheck` with no command prints the usage to stderr and exits 2, so a script that drops its command never reads as clean.
+
+`test --format json` writes one [test result](https://github.com/pmdroid/rulecheck/blob/main/schema/test-result-v1.json) with fixture counts, mismatches keyed by rule ID and one-based fixture index, and any rules that fail strict fixture coverage. A fixture that cannot be judged has `actual: null`. A strict coverage failure alone does not count as a failed fixture.
+
+`validate --format json` writes one [validation result](https://github.com/pmdroid/rulecheck/blob/main/schema/validate-result-v1.json) with diagnostics that include the rule ID and source location when available. Both commands keep their usual exit codes. They write a result to stdout for every command outcome. Argument errors leave stdout empty.
 
 The builder checks each rule's property names and value types before the evaluator sees the policy, and reports a mistake at its place in the rule file with the fixture number:
 

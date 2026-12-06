@@ -341,7 +341,7 @@ fn list_json_is_a_deterministic_inventory_and_human_list_is_unchanged() {
     for args in [
         &["list", "--format", "xml"][..],
         &["list", "--format", "json", "--format", "json"],
-        &["validate", "--format", "json"],
+        &["baseline", "--format", "json"],
         &["list", "--format", "json", "--id-prefix", "unknown/"],
     ] {
         let output = cli(args, &bytes, root);
@@ -408,7 +408,7 @@ fn installed_list_json_feeds_the_coverage_report() {
         document["rules"][0]["tags"],
         json!(["adr/0001", "domain/config"])
     );
-    assert!(run(wrapper(&["test", "--format", "json"]), 2).contains("unexpected argument"));
+    assert!(run(wrapper(&["baseline", "--format", "json"]), 2).contains("unexpected argument"));
 
     let coverage = |args: &[&str]| {
         let mut child = Command::new("node")
