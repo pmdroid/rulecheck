@@ -438,7 +438,7 @@ fn installed_check_writes_a_json_result_even_when_the_build_fails() {
 
     let usage = expect(&install.run(root, &["check", "--format", "xml"]), 2, "");
     assert!(usage.contains("--format requires human or json"), "{usage}");
-    let usage = expect(&install.run(root, &["test", "--format", "json"]), 2, "");
+    let usage = expect(&install.run(root, &["baseline", "--format", "json"]), 2, "");
     assert!(usage.contains("unexpected argument"), "{usage}");
     assert_eq!(fs::read_dir(markers.path()).unwrap().count(), 0);
 }

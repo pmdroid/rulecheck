@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Rulecheck validate result v1",
+  "description": "Written to stdout by rulecheck validate --format json. exitCode equals the process exit status.",
+  "type": "object",
+  "required": ["validateResultVersion", "outcome", "exitCode", "tools", "diagnostics"],
+  "additionalProperties": false,
+  "properties": {
+    "validateResultVersion": {"const": 1},
+    "outcome": {"enum": ["pass", "fail", "error"]},
+    "exitCode": {"enum": [0, 1, 2]},
+    "tools": {
+      "type": "object",
+      "required": ["evaluator", "builder"],
+      "additionalProperties": false,
+      "properties": {
+        "evaluator": { "type": "string", "pattern": "^rulecheck " },
+        "builder": { "type": ["string", "null"], "pattern": "^rulecheck-builder " }
+      }
+    },
+    "diagnostics": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["message"],
+        "additionalProperties": false,
+        "properties": {
+          "message": { "type": "string" },
+          "ruleId": { "type": "string" },
+          "file": { "type": "string" },
+          "line": { "type": "integer", "minimum": 1 },
+          "column": { "type": "integer", "minimum": 1 }
+        }
+      }
+    }
+  }
+}

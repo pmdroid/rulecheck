@@ -28,6 +28,8 @@ use terminal::Status;
 const RESULT_VERSION: u32 = 1;
 /// Version of the `list --format json` rule inventory (schema/inventory-v1.json).
 const INVENTORY_VERSION: u32 = 1;
+const TEST_RESULT_VERSION: u32 = 1;
+const VALIDATE_RESULT_VERSION: u32 = 1;
 
 const HELP: &str = "\
 rulecheck: deterministic repository checks
@@ -35,11 +37,12 @@ rulecheck: deterministic repository checks
   npm run --silent build -- [--root DIR]    Emit a policy from TypeScript rules
   rulecheck schema                          Print the version 1 JSON schema
   rulecheck help                            Print this help
-  rulecheck validate [--strict-fixtures]    Validate a policy from stdin
+  rulecheck validate [--strict-fixtures] [--format human|json]
+                                            Validate a policy from stdin
   rulecheck list [--id-prefix PREFIX] [--format human|json]
                                             List policy rule IDs, or with json
                                             the rule inventory with tags
-  rulecheck test [--id-prefix PREFIX] [--strict-fixtures]
+  rulecheck test [--id-prefix PREFIX] [--strict-fixtures] [--format human|json]
                                             Check exact fixture expectations
   rulecheck check [--root DIR] [--commit SHA | --untracked] [--id-prefix PREFIX] [--all-matches]
                   [--text-budget MIB] [--baseline FILE [--strict-baseline]] [--format human|json] [--tui]
@@ -204,7 +207,10 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8> {
                 prefix = Some(value);
             }
             Some("--tui") if command == "check" && !tui => tui = true,
-            Some("--format") if matches!(command, "check" | "list") && format.is_none() => {
+            Some("--format")
+                if matches!(command, "check" | "list" | "test" | "validate")
+                    && format.is_none() =>
+            {
                 format = match args.next().as_ref().and_then(|value| value.to_str()) {
                     Some("human") => Some(Format::Human),
                     Some("json") => Some(Format::Json),
@@ -247,30 +253,16 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8> {
         "schema" => print!("{}", include_str!("../schema/policy-v1.json")),
         "check" => return check(&options),
         "baseline" => return regenerate(&options),
-        "validate" | "list" | "test" => {
+        "validate" | "test" => return test_or_validate(command, &options),
+        "list" => {
             let bytes = policy::read(io::stdin().lock())?;
             let rules = policy::load(&bytes)?;
             let rules = select(&rules, options.prefix.as_deref())?;
-            let mut passed = match command {
-                "list" if options.format == Format::Json => {
-                    let document = inventory(&rules, &bytes, options.prefix.as_deref());
-                    println!(
-                        "{}",
-                        serde_json::to_string_pretty(&document).expect("serialize inventory")
-                    );
-                    true
-                }
-                "list" => {
-                    rules.iter().for_each(|rule| println!("{}", rule.id));
-                    true
-                }
-                "test" => test(&rules),
-                _ => true,
-            };
-            if options.strict_fixtures {
-                passed &= fixture_coverage(&rules);
+            if options.format == Format::Json {
+                write_json(&inventory(&rules, &bytes, options.prefix.as_deref()));
+            } else {
+                rules.iter().for_each(|rule| println!("{}", rule.id));
             }
-            return Ok(u8::from(!passed));
         }
         _ => return Err(format!("unknown command {command:?}; run rulecheck help")),
     }
@@ -757,11 +749,15 @@ fn check(options: &Options) -> Result<u8> {
     if let Some(baseline) = baseline_json {
         result["baseline"] = baseline;
     }
+    write_json(&result);
+    Ok(code)
+}
+
+fn write_json(document: &Value) {
     println!(
         "{}",
-        serde_json::to_string_pretty(&result).expect("serialize result")
+        serde_json::to_string_pretty(document).expect("serialize result")
     );
-    Ok(code)
 }
 
 /// `baseline`: records the complete all-match counts of the selected rules and
@@ -870,13 +866,104 @@ fn finding_json(finding: &repository::Finding) -> Value {
     value
 }
 
-fn test(rules: &[&CompiledRule]) -> bool {
+fn test_or_validate(command: &str, options: &Options) -> Result<u8> {
+    let json_output = options.format == Format::Json;
+    let prefix = options.prefix.as_deref();
+    let mut policy = Value::Null;
+    let mut total = 0;
+    let mut failed = 0;
+    let mut mismatches = Vec::new();
+    let mut uncovered = Vec::new();
+    let mut diagnostics = Vec::new();
+    let result: Result<u8> = (|| {
+        let bytes = policy::read(io::stdin().lock())?;
+        let rules = policy::load(&bytes)?;
+        if json_output && command == "test" {
+            policy = json!({
+                "version": 1, "sha256": sha256(&bytes), "idPrefix": prefix, "ruleIds": [],
+            });
+        }
+        let rules = select(&rules, prefix)?;
+        if command == "test" {
+            if json_output {
+                policy["ruleIds"] = json!(rules.iter().map(|rule| &rule.id).collect::<Vec<_>>());
+            }
+            (total, failed, mismatches) = test(&rules, json_output);
+        }
+        if options.strict_fixtures {
+            uncovered = fixture_coverage(&rules);
+            if !json_output {
+                for (_, _, message) in &uncovered {
+                    println!("{message}");
+                }
+                if uncovered.is_empty() {
+                    println!("every selected rule has a positive fixture");
+                }
+            }
+        }
+        Ok(u8::from(failed > 0 || !uncovered.is_empty()))
+    })();
+    if !json_output {
+        return result;
+    }
+
+    let (code, outcome) = match result {
+        Ok(0) => (0, "pass"),
+        Ok(_) => (1, "fail"),
+        Err(message) => {
+            eprintln!("rulecheck: {message}");
+            diagnostics.push(message);
+            (2, "error")
+        }
+    };
+    let tools =
+        json!({ "evaluator": format!("rulecheck {}", env!("CARGO_PKG_VERSION")), "builder": null });
+    let document = if command == "test" {
+        json!({
+            "testResultVersion": TEST_RESULT_VERSION, "outcome": outcome, "exitCode": code,
+            "tools": tools, "policy": policy, "fixtures": {
+                "total": total, "passed": total - failed, "failed": failed,
+            },
+            "mismatches": mismatches,
+            "uncoveredRuleIds": uncovered.iter().map(|(rule, _, _)| rule).collect::<Vec<_>>(),
+            "diagnostics": diagnostics,
+        })
+    } else {
+        let mut diagnostics: Vec<_> = diagnostics
+            .iter()
+            .map(|message| {
+                let mut diagnostic = json!({ "message": message });
+                if let Some((id, _)) = message
+                    .strip_prefix('[')
+                    .and_then(|text| text.split_once("] "))
+                {
+                    diagnostic["ruleId"] = json!(id);
+                }
+                diagnostic
+            })
+            .collect();
+        diagnostics.extend(uncovered.iter().map(|(rule, file, message)| {
+            json!({
+                "ruleId": rule, "file": file, "line": 1, "column": 1, "message": message,
+            })
+        }));
+        json!({
+            "validateResultVersion": VALIDATE_RESULT_VERSION, "outcome": outcome, "exitCode": code,
+            "tools": tools, "diagnostics": diagnostics,
+        })
+    };
+    write_json(&document);
+    Ok(code)
+}
+
+fn test(rules: &[&CompiledRule], json_output: bool) -> (usize, usize, Vec<Value>) {
     let mut failures = Vec::new();
     let mut errors = Vec::new();
     let mut count = 0;
     for rule in rules {
         for (index, fixture) in rule.fixtures.iter().enumerate() {
             count += 1;
+            let identity = (&fixture.path, &rule.id, index);
             // The same path and content checks as a scan, in the same order.
             let content = fixture.content.as_deref();
             let applies = rule.applies_to(&fixture.path) && !rule.skips(content);
@@ -905,7 +992,7 @@ fn test(rules: &[&CompiledRule]) -> bool {
                         continue;
                     }
                     Err(error) => {
-                        errors.push((fixture.path.clone(), &rule.id, index, error));
+                        errors.push((identity, error, &fixture.expect));
                         continue;
                     }
                 },
@@ -959,37 +1046,63 @@ fn test(rules: &[&CompiledRule]) -> bool {
                         rule.dialect_note.as_deref(),
                     ));
                 }
-                Err(error) => errors.push((fixture.path.clone(), &rule.id, index, error)),
+                Err(error) => errors.push((identity, error, &fixture.expect)),
             }
         }
     }
     failures.sort_unstable();
+    let mut mismatches = Vec::new();
     for (path, id, index, at, expected, actual, remediation, note) in &failures {
         let Location { line, column } = at;
         let note = note.map(|note| format!(" {note}.")).unwrap_or_default();
-        println!(
+        let message = format!(
             "{path}:{line}:{column}: [{id}] fixture {} expected {expected}, found {actual}. {remediation} Update the rule or fixture.{note}",
             index + 1,
         );
+        if json_output {
+            mismatches.push(json!({
+                "ruleId": id, "fixture": index + 1, "path": path,
+                "expected": expected, "actual": actual, "message": message,
+            }));
+        } else {
+            println!("{message}");
+        }
     }
-    errors.sort_unstable();
-    for (path, id, index, error) in &errors {
-        println!(
+    errors.sort_unstable_by_key(|(identity, ..)| *identity);
+    for ((path, id, index), error, expected) in &errors {
+        let message = format!(
             "{path}:1:1: [{id}] fixture {} cannot be judged: {error}. Fix the fixture content.",
             index + 1
         );
+        if json_output {
+            mismatches.push(json!({
+                "ruleId": id, "fixture": index + 1, "path": path,
+                "expected": fixture_expectation(expected), "actual": null, "message": message,
+            }));
+        } else {
+            println!("{message}");
+        }
     }
-    if failures.is_empty() && errors.is_empty() {
+    let failed = failures.len() + errors.len();
+    if !json_output && failed == 0 {
         println!("{count} fixtures passed");
     }
-    failures.is_empty() && errors.is_empty()
+    (count, failed, mismatches)
+}
+
+fn fixture_expectation(expect: &Expect) -> String {
+    match expect {
+        Expect::First(expected) => describe(*expected),
+        Expect::All(expected) => describe_all(expected),
+        Expect::Findings(expected) => describe_findings(expected),
+    }
 }
 
 /// `--strict-fixtures`: every selected rule needs at least one positive fixture,
 /// one that expects a violation. A rule whose fixtures all expect nothing still
 /// passes `test` when its matcher can never match, so the fixtures prove nothing
 /// about what it catches. Missing fixtures are already rejected by the loader.
-fn fixture_coverage(rules: &[&CompiledRule]) -> bool {
+fn fixture_coverage(rules: &[&CompiledRule]) -> Vec<(String, String, String)> {
     let mut uncovered: Vec<_> = rules
         .iter()
         .filter(|rule| {
@@ -1001,22 +1114,22 @@ fn fixture_coverage(rules: &[&CompiledRule]) -> bool {
         })
         .collect();
     uncovered.sort_unstable_by(|a, b| a.id.cmp(&b.id));
-    for rule in &uncovered {
-        let path = &rule.fixtures[0].path;
-        println!(
-            "{path}:1:1: [{}] has no positive fixture: {}, so the rule would pass even if \
+    uncovered
+        .into_iter()
+        .map(|rule| {
+            let path = &rule.fixtures[0].path;
+            let message = format!(
+                "{path}:1:1: [{}] has no positive fixture: {}, so the rule would pass even if \
              it never matched. Add a fixture that expects a violation.",
-            rule.id,
-            match rule.fixtures.len() {
-                1 => "its only fixture expects no violation".to_string(),
-                n => format!("all {n} fixtures expect no violation"),
-            },
-        );
-    }
-    if uncovered.is_empty() {
-        println!("every selected rule has a positive fixture");
-    }
-    uncovered.is_empty()
+                rule.id,
+                match rule.fixtures.len() {
+                    1 => "its only fixture expects no violation".to_string(),
+                    n => format!("all {n} fixtures expect no violation"),
+                },
+            );
+            (rule.id.clone(), path.clone(), message)
+        })
+        .collect()
 }
 
 /// Runs a consistency rule over a fixture's inventory, with the same scope

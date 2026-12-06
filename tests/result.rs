@@ -324,7 +324,7 @@ fn json_results_fail_closed_with_diagnostics() {
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
     assert!(String::from_utf8_lossy(&output.stderr).contains("--format requires human or json"));
-    let output = cli(&["test", "--format", "json"], &only, root);
+    let output = cli(&["baseline", "--format", "json"], &only, root);
     assert_eq!(output.status.code(), Some(2));
 }
 
