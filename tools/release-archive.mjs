@@ -21,6 +21,7 @@ const root = resolve(fileURLToPath(new URL("..", import.meta.url)));
 // The release targets, one per supported CI runner. Keep docs/src/content/docs/install.md in step.
 export const TARGETS = {
   "x86_64-unknown-linux-gnu": { runner: "ubuntu-latest", os: "linux", arch: "x64" },
+  "aarch64-unknown-linux-gnu": { runner: "ubuntu-24.04-arm", os: "linux", arch: "arm64" },
   "aarch64-apple-darwin": { runner: "macos-latest", os: "macos", arch: "arm64" },
 };
 const BINARIES = ["rulecheck", "rulecheck-evaluator"];
