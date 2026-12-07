@@ -12,9 +12,10 @@ Archives are built and smoke-tested on the platforms Rulecheck CI runs on:
 | Platform | Rust target | Archive | mise platform |
 | --- | --- | --- | --- |
 | Linux, x86-64 (glibc) | `x86_64-unknown-linux-gnu` | `rulecheck-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz` | `linux-x64` |
+| Linux, Arm64 (glibc) | `aarch64-unknown-linux-gnu` | `rulecheck-X.Y.Z-aarch64-unknown-linux-gnu.tar.gz` | `linux-arm64` |
 | macOS, Apple silicon | `aarch64-apple-darwin` | `rulecheck-X.Y.Z-aarch64-apple-darwin.tar.gz` | `macos-arm64` |
 
-The Linux build runs on GitHub's `ubuntu-latest` image, so it needs a glibc at least that new. Other platforms, including Intel macOS, Linux on Arm and musl, have no archive yet. Use `cargo install` there.
+The Linux builds run on GitHub's `ubuntu-latest` and `ubuntu-24.04-arm` images, so they need a glibc at least that new. Other platforms, including Intel macOS and musl, have no archive yet. Use `cargo install` there.
 
 Each release has these assets:
 
@@ -60,9 +61,10 @@ strip_components = 1
 
 [tools."http:rulecheck".platforms]
 linux-x64 = { url = "https://github.com/pmdroid/rulecheck/releases/download/rust-vX.Y.Z/rulecheck-X.Y.Z-x86_64-unknown-linux-gnu.tar.gz", checksum = "sha256:LINUX_X64_SHA256" }
+linux-arm64 = { url = "https://github.com/pmdroid/rulecheck/releases/download/rust-vX.Y.Z/rulecheck-X.Y.Z-aarch64-unknown-linux-gnu.tar.gz", checksum = "sha256:LINUX_ARM64_SHA256" }
 macos-arm64 = { url = "https://github.com/pmdroid/rulecheck/releases/download/rust-vX.Y.Z/rulecheck-X.Y.Z-aarch64-apple-darwin.tar.gz", checksum = "sha256:MACOS_ARM64_SHA256" }
 ```
 
-Then run `mise install` and `mise exec -- rulecheck --version`. mise stops with a checksum error if the download doesn't match. When you upgrade, change the version, both URLs and both checksums together.
+Then run `mise install` and `mise exec -- rulecheck --version`. mise stops with a checksum error if the download doesn't match. When you upgrade, change the version, every URL and every checksum together.
 
 The archives are public release assets and need no token. Installing from a package registry is a separate channel: crates.io via `cargo install`, documented in the [quickstart](../quickstart/).
