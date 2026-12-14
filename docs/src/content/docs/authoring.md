@@ -473,7 +473,7 @@ A file in scope that Rulecheck can't judge makes `check` exit 2 and name the rul
 
 Files are read up to 1 MiB and count toward `--text-budget`. Parsing is a single pass over the parser's events, without recursion, and each path segment visits each selected node once. A `descendant` segment reads each node below the nodes it starts from once, however they overlap, and an anchored node again each time an alias leads to it. Rulecheck pins saphyr-parser 0.4.1 exactly, because a parser update can change how a file reads.
 
-Rulecheck releases from before structured rules reject a policy that uses `kind: "structured"` (exit 2), releases from before `where`, `has-path`, `matches`, `exact-keys` and `contains` reject a policy that uses them, releases from before `not-matches` reject that assertion, and releases from before `descendant` reject that segment. Update every evaluator that checks the repository, including the trusted base tools in CI, before you add one. TOML and HCL formats are not available yet.
+Rulecheck releases from before structured rules reject a policy that uses `kind: "structured"` (exit 2), releases from before `where`, `has-path`, `matches`, `exact-keys` and `contains` reject a policy that uses them, releases from before `not-matches` reject that assertion, and releases from before `descendant` reject that segment. Update every evaluator that checks the repository, including the trusted base tools in CI, before you add one. For Terraform files, see [Static HCL](#static-hcl).
 
 ### Select a key at any depth
 
@@ -621,17 +621,70 @@ matching blocks in authored order, even when labels repeat. A key-presence
 assertion on a selected block checks that block, not comments, siblings, or
 nested blocks.
 
-String, boolean and null assertions are typed; numeric comparisons are not
-supported. Literal arrays and static strings (including literal heredocs)
-can be inspected. Object literals with identifier or static string keys are
-mappings; duplicate decoded keys are rejected. Computed keys make the object
-opaque. Function calls, references, and interpolated templates remain opaque. A direct presence check may see that
-an opaque value exists. A rule that needs to read or traverse that value
-cannot judge the file, but one that does not select or traverse it still
-works. Duplicate attributes and ambiguous block/attribute shapes are
-rejected. Rulecheck never evaluates Terraform, opens references, or renders
-templates. The v1 adapter does not include HCL consistency extraction or
-`.tf.json` files; strict JSON remains a separate format.
+Rulecheck compares strings, booleans and null by type. It reads literal
+arrays, objects, quoted strings and heredocs. Numeric comparisons are
+unsupported. Object keys can be identifiers or static strings. Computed keys
+make the object opaque. Duplicate decoded keys, duplicate attributes and
+ambiguous block and attribute names are errors.
+
+#### Inspect a `jsonencode()` argument
+
+For a call to `jsonencode` with one literal object or array, paths see the
+argument as a mapping or sequence. The matcher never serializes it to JSON.
+For example, this rule fragment checks scalar actions in a top-level
+`policy` attribute.
+
+```ts
+structure: {
+  format: "hcl",
+  path: [
+    { key: "policy" },
+    { key: "Statement" },
+    { each: "sequence", where: { key: "Effect", equals: "Allow" } },
+    { key: "Action" },
+  ],
+  assert: { kind: "not-equals", value: "*" },
+},
+```
+
+```hcl
+policy = jsonencode({
+  Statement = [
+    { Effect = "Allow", Action = "*", Resource = var.target },
+    { Effect = "Deny", Action = "*" },
+  ]
+})
+```
+
+The finding points to the first `"*"` in the Terraform source. The rule
+doesn't read `Resource`, and the filter skips the second statement. For a
+list of actions, add `{ each: "sequence" }` after the `Action` step.
+Namespaced calls, argument expansion, other functions and calls such as
+`jsonencode(var.policy)` stay opaque.
+
+#### Compare partially known strings
+
+Rulecheck keeps the fixed text around interpolations in quoted strings and
+heredocs. An unknown interpolation may expand to any string, including an
+empty one. The same comparisons apply in `where` filters.
+
+- `"arn:aws:s3:::${var.bucket}/*"` passes `not-equals "*"` because the
+  fixed text rules out an exact wildcard. `"*${var.suffix}"` is undecidable.
+- `matches` and `not-matches` can use a literal pattern with optional start
+  and end anchors. For example, `/ReadOnlyAccess$` matches
+  `"arn:${var.partition}:iam::aws:policy/ReadOnlyAccess"`. A finding on a
+  partial string points at the whole template. More complex patterns need
+  the complete string.
+- `contains` passes if any item equals the requested value, even if other
+  items are unknown. If no item matches and one could still match, the
+  result is undecidable.
+
+A direct presence check can see an opaque attribute. When a path, filter
+or assertion needs an unresolved value, `check` exits 2 with its location.
+References, conditionals, template directives and whitespace stripping
+markers stay opaque. Rulecheck never runs Terraform or reads referenced
+files. HCL consistency extraction and `.tf.json` are outside this adapter.
+Use the JSON format for strict JSON files.
 
 ### Relative TypeScript imports
 

@@ -12,7 +12,7 @@ The matrix is a sample of common intents. It does not measure how much of any re
 Answer these in order and stop at the first yes.
 
 1. **Is the rule about a file existing, not what it contains?** Use a [forbidden-path rule](../cookbook/#forbidden-path) to ban a path. To require one file per directory or per entry, compare paths with a [consistency rule](../authoring/#consistency-rules) that uses `from: "path"`.
-2. **Is it about a key or value in YAML or JSON?** Use a [structured rule](../authoring/#structured-yaml-rules). It reads the parsed document, so comments, quoting, key order and flow style don't change the result, and a `present` assertion can report a missing key, which a text rule can't do.
+2. **Is it about a key or value in YAML, JSON or [static HCL](../authoring/#static-hcl)?** Use a [structured rule](../authoring/#structured-yaml-rules). It reads the parsed document, so comments, quoting, key order and flow style don't change the result, and a `present` assertion can report a missing key, which a text rule can't do.
 3. **Is it about where code text sits: in a comment, a string or a function body?** Use a [syntax rule](../authoring/#syntax-rules) to select nodes, or a text rule with [`ignoreInside`](../authoring/#skip-matches-in-comments-and-strings) to skip matches in strings or comments.
 4. **Must two files, or two parts of the tree, agree?** Use a [consistency rule](../authoring/#consistency-rules): `subset` for "every declared X is listed", `same-values` for two lists that must match, `path-exists` for references to files.
 5. **Is it an exact spelling or a line shape in any text file?** Use a [text rule](../cookbook/#literal-text) with a literal, or a regex when spacing varies. Add `requires` when the rule only applies to files that also contain something else.
@@ -123,6 +123,16 @@ A shared vocabulary fits only where the behavior is the same. Two places qualify
 
 `where` and `ignoreInside` are not equivalent to either. `where` reads a child key, not the item's own text, and `ignoreInside` reads grammar context, not text. Giving them a common name would hide those differences. No field is renamed by this page.
 
+### Static HCL
+
+The two infrastructure examples in the matrix exercise text rules. For
+Terraform files, [structured HCL rules](../authoring/#static-hcl) can check
+`acl` attributes without matching comments and require `version` on each
+individual module block. They can also inspect literal objects and arrays
+inside `jsonencode()` and use the fixed parts of interpolated strings.
+A rule that needs the value of `var.bucket_acl` exits 2. Rulecheck never
+runs Terraform or reads variable files.
+
 ## Proposed capabilities
 
 These proposals come from the partial intents above. None of them is implemented. Each one is either a **new parser**, which reads a new file format into the existing structured model, or a **new rule operation**, which works on formats Rulecheck already parses. A narrow filter is a small operation that reuses the existing regex dialect. Every proposal keeps evaluation static and bounded: nothing runs, renders or fetches, and input that can't be judged exits 2.
@@ -166,21 +176,6 @@ Expected behavior:
 - A selected mapping or sequence where a scalar is taken can't be judged and exits 2, as for extracts today. Values are compared as text in YAML and by type in JSON.
 - The same scan limits apply. Exact-commit runs give the same result.
 - No expressions, joins across documents, captures in expected values, sorting or aggregation.
-
-### Static HCL
-
-**Kind:** new parser for the structured model. **Intents:** `infra/no-public-acl`, `infra/module-version`.
-
-A text rule can't tell an attribute from a comment, and `requires` can't tie a `version` line to its own `module` block. A static HCL adapter that reads `.tf` files into the shared model would let structured rules select blocks by type and labels and check their attributes: `has-key version` on each `module` block, or `not-equals "public-read"` on an `acl` attribute. Other uses: variables without a `description`, providers without a version constraint, and resources missing required tags.
-
-Expected behavior:
-
-- Blocks map to mappings keyed by block type, then by labels. Repeated blocks with the same type and labels need a defined, documented mapping, and duplicate attribute names can't be judged.
-- Literal strings, numbers, booleans, null, lists and objects map to scalars and collections. An attribute whose value is an expression, a variable or local reference, a function call or an interpolated template is reported as unsupported and exits 2. It is never evaluated, and it is never compared as if it were a scalar. `acl = var.bucket_acl` exits 2 under such a rule, where the text rule passes it today.
-- Comments are never part of a value. Malformed files and files over the parse limits exit 2 with their position, in the working tree and with `--commit` alike.
-- Terraform never runs, and no module, provider or variable file is fetched or read.
-
-The [PAS-2764 design](https://github.com/pmdroid/rulecheck/tree/main/docs/examples/hcl) checks these expectations against synthetic `.tf` files with a throwaway `hcl-edit` spike. Blocks map to `type`, one mapping per label, then a sequence of bodies, so a repeated block is another item. Expressions become an opaque node that exits 2 the way a YAML alias does. Both `infra/` intents would become exact. The design recommends a build scope but no change to the priority below.
 
 ### JSONC parser
 
@@ -227,7 +222,7 @@ Every proposal above stays behind its own evidence gate. The matrix only says wh
 - **Named-key descendant** ([PAS-2763](https://linear.app/kyku/issue/PAS-2763/evaluate-and-add-bounded-named-key-traversal-for-structured-rules)) had two independent intents, Kubernetes manifests in YAML and nested JSON schemas, and is now the structure path segment `{ descendant: "<key>" }` described in the [authoring guide](../authoring/#select-a-key-at-any-depth). Both intents are exact.
 - **Document-local subset** ([PAS-2762](https://linear.app/kyku/issue/PAS-2762/support-bounded-set-comparisons-within-a-structured-document)) has one partial intent, GitHub Actions `needs`. Compose `depends_on` shows the same shape working only because its scope is one file.
 
-The infrastructure examples don't show more demand for HCL than for the other two, so the HCL design spike isn't moved ahead of them. Document-local subset keeps its existing gate. This matrix is synthetic, so it can show a pattern but can't stand in for pilot evidence.
+Document-local subset keeps its existing gate. This matrix is synthetic, so it can show a pattern but can't stand in for pilot evidence.
 
 ## Cookbook inventory
 
