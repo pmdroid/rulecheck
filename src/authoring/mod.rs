@@ -3,10 +3,11 @@ mod parser;
 
 use crate::policy::{MAX_POLICY, MAX_RULES, Result, bounded_read, valid_name, valid_path};
 use crate::repository::{directory_flags, git_output, open_candidate};
-use rustix::fs::{Mode, open};
+use rustix::fs::{AtFlags, Dir, FileType, Mode, open, openat, statat};
+use rustix::io::Errno;
 use std::collections::HashSet;
-use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::fd::OwnedFd;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -46,7 +47,7 @@ impl Files {
         Ok(())
     }
 
-    fn working(root: &Path) -> Result<Self> {
+    fn working(root: &Path, directory: &OwnedFd) -> Result<Self> {
         let hint = "run from the checkout root or pass --root";
         if git_output(root, &["rev-parse", "--show-prefix"], 4096)
             .map_err(|_| format!("{} is not a Git checkout; {hint}", root.display()))?
@@ -69,57 +70,72 @@ impl Files {
             .filter_map(|e| e.split_once('\t').map(|(_, p)| p))
             .collect();
         let mut files = Self::default();
-        let mut dirs = Vec::new();
-        for path in [".rulecheck", RULES, SETS] {
-            let dir = root.join(path);
-            let regular = match fs::symlink_metadata(&dir) {
-                Err(e)
-                    if path == SETS
-                        && e.kind() == std::io::ErrorKind::NotFound
-                        && !links.contains(path) =>
-                {
-                    continue;
-                }
-                other => other.is_ok_and(|m| m.is_dir()),
-            };
-            if !regular || links.contains(path) || nested(&dir)? {
+        let policy = openat(directory, ".rulecheck", directory_flags(), Mode::empty())
+            .map_err(|e| format!(".rulecheck: use a regular directory inside the checkout: {e}"))?;
+        if links.contains(".rulecheck") || nested(&policy, ".rulecheck")? {
+            return Err(".rulecheck: use a regular directory inside the checkout".into());
+        }
+        for (name, path) in [("rules", RULES), ("sets", SETS)] {
+            if links.contains(path) {
                 return Err(format!(
                     "{path}: use a regular directory inside the checkout"
                 ));
             }
-            if path != ".rulecheck" {
-                dirs.push(path.to_owned());
-            }
-        }
-        while let Some(dir) = dirs.pop() {
-            let entries = fs::read_dir(root.join(&dir)).map_err(|e| format!("{dir}: {e}"))?;
-            for entry in entries {
-                let entry = entry.map_err(|e| format!("{dir}: {e}"))?;
-                let name = entry
-                    .file_name()
-                    .into_string()
-                    .map_err(|_| "Policy paths must be UTF-8")?;
-                let path = format!("{dir}/{name}");
-                if name == ".git" || links.contains(path.as_str()) {
-                    continue;
+            let dir = match openat(&policy, name, directory_flags(), Mode::empty()) {
+                Err(Errno::NOENT) if path == SETS => continue,
+                Err(e) => {
+                    return Err(format!(
+                        "{path}: use a regular directory inside the checkout: {e}"
+                    ));
                 }
-                files.count(&path)?;
-                let kind = entry.file_type().map_err(|e| format!("{path}: {e}"))?;
-                if kind.is_dir() {
+                Ok(dir) => dir,
+            };
+            if nested(&dir, path)? {
+                return Err(format!(
+                    "{path}: use a regular directory inside the checkout"
+                ));
+            }
+            files.walk(&dir, path, &links)?;
+        }
+        Ok(files)
+    }
+
+    // Descend one component at a time with O_NOFOLLOW. A concurrent directory
+    // replacement cannot redirect a nested-repository probe through a symlink.
+    fn walk(&mut self, directory: &OwnedFd, dir: &str, links: &HashSet<&str>) -> Result<()> {
+        let entries = Dir::read_from(directory).map_err(|e| format!("{dir}: {e}"))?;
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("{dir}: {e}"))?;
+            let name = entry
+                .file_name()
+                .to_str()
+                .map_err(|_| "Policy paths must be UTF-8")?;
+            if matches!(name, "." | ".." | ".git") {
+                continue;
+            }
+            let path = format!("{dir}/{name}");
+            if links.contains(path.as_str()) {
+                continue;
+            }
+            self.count(&path)?;
+            let stat = statat(directory, name, AtFlags::SYMLINK_NOFOLLOW)
+                .map_err(|e| format!("{path}: {e}"))?;
+            match FileType::from_raw_mode(stat.st_mode) {
+                FileType::Directory => {
                     if path.split('/').count() > 34 {
                         return Err(format!("{path}: rules directory is nested too deeply"));
                     }
-                    if !nested(&entry.path())? {
-                        dirs.push(path);
+                    let child = openat(directory, name, directory_flags(), Mode::empty())
+                        .map_err(|e| format!("{path}: {e}"))?;
+                    if !nested(&child, &path)? {
+                        self.walk(&child, &path, links)?;
                     }
-                } else if kind.is_file() {
-                    files.add(&path, "")?;
-                } else {
-                    return Err(format!("{path}: expected a regular file or directory"));
                 }
+                FileType::RegularFile => self.add(&path, "")?,
+                _ => return Err(format!("{path}: expected a regular file or directory")),
             }
         }
-        Ok(files)
+        Ok(())
     }
 
     fn committed(root: &Path, sha: &str) -> Result<Self> {
@@ -211,11 +227,11 @@ impl Files {
     }
 }
 
-fn nested(dir: &Path) -> Result<bool> {
-    match fs::symlink_metadata(dir.join(".git")) {
+fn nested(directory: &OwnedFd, path: &str) -> Result<bool> {
+    match statat(directory, ".git", AtFlags::SYMLINK_NOFOLLOW) {
         Ok(_) => Ok(true),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(format!("{}: {e}", dir.display())),
+        Err(Errno::NOENT) => Ok(false),
+        Err(e) => Err(format!("{path}: {e}")),
     }
 }
 
@@ -304,7 +320,7 @@ pub(super) fn build(root: &Path, commit: Option<&str>) -> Result<Vec<u8>> {
     } else {
         let directory = open(root, directory_flags(), Mode::empty())
             .map_err(|e| format!("{}: {e}", root.display()))?;
-        Files::working(root)?.encode(|path, _| {
+        Files::working(root, &directory)?.encode(|path, _| {
             let file = open_candidate(&directory, path)?.ok_or("missing policy file")?;
             bounded_read(file, MAX_SOURCE).map_err(|e| e.to_string())
         })

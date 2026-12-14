@@ -1,7 +1,7 @@
 // The test harness uses Node. The standalone binary gets only Git on PATH.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
@@ -27,9 +27,8 @@ function setup(t) {
   const path = join(cwd, ".rulecheck/rules/a.rule.ts");
   const set = join(cwd, ".rulecheck/sets/shared/generated.set.ts");
   const bin = join(dir, "bin");
-  const cli = join(dir, "rulecheck");
+  const cli = resolve(installed);
   mkdirSync(bin);
-  copyFileSync(resolve(installed), cli);
   symlinkSync(execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim(), join(bin, "git"));
   mkdirSync(join(cwd, ".rulecheck/rules"), { recursive: true });
   mkdirSync(join(cwd, ".rulecheck/sets/shared"), { recursive: true });
