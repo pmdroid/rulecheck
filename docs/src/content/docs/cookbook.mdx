@@ -23,6 +23,9 @@ import structuredYaml from '../../../examples/rules/structured-yaml.rule.ts?raw'
 import structuredYamlValue from '../../../examples/rules/structured-yaml-value.rule.ts?raw';
 import structuredYamlSteps from '../../../examples/rules/structured-yaml-steps.rule.ts?raw';
 import structuredYamlPlaceholder from '../../../examples/rules/structured-yaml-placeholder.rule.ts?raw';
+import hclPolicy from '../../../examples/rules/structured-hcl-policy.rule.ts?raw';
+import hclPort from '../../../examples/rules/structured-hcl-port.rule.ts?raw';
+import hclInputs from '../../../examples/rules/consistency-hcl.rule.ts?raw';
 import structuredJson from '../../../examples/rules/structured-json.rule.ts?raw';
 import structuredJsonPresent from '../../../examples/rules/structured-json-present.rule.ts?raw';
 import allMatches from '../../../examples/rules/all-matches.rule.ts?raw';
@@ -526,6 +529,49 @@ For the second it adds a package without the key and expects:
 ```text
 packages/api/package.json:1:1: [packages/private-declared] Add "private": true to the package manifest.
 ```
+
+## Check a Terraform policy built from locals
+
+This repository writes IAM actions as lists. The rule checks every action
+in an Allow statement and reports the literal wildcard where it was written.
+For a repository that uses scalar actions, remove the last sequence step.
+Pair this rule with a presence check if the field is required.
+
+<Code code={hclPolicy} lang="ts" title="structured-hcl-policy.rule.ts" />
+
+```hcl
+locals { actions = ["*"] }
+resource "aws_iam_role_policy" "logs" {
+  role = aws_iam_role.logs.id
+  policy = jsonencode({
+    Statement = [
+      { Effect = "Allow", Action = local.actions, Resource = var.arn }
+    ]
+  })
+}
+```
+
+The finding points at the wildcard in `local.actions` on line 1, column 21.
+The role and resource references can stay unresolved because the rule only
+needs the effect and action. See [Static HCL](../authoring/#static-hcl) for
+the supported operations and limits.
+
+## Check public listener ports
+
+This example checks public listeners in `.tfvars` and `.hcl` files. It
+compares the port as an integer. The expression `400 + 43` passes and the
+string `"443"` fails.
+
+<Code code={hclPort} lang="ts" title="structured-hcl-port.rule.ts" />
+
+## Find undeclared Terraform inputs
+
+The left side of this subset rule takes top-level input names from variable
+files. The right side takes labels from `variable` blocks. For example,
+`regoin = "eu-west-1"` fails when the module only declares `region`.
+Keep both scopes within one module so another module cannot satisfy the check.
+
+<Code code={hclInputs} lang="ts" title="consistency-hcl.rule.ts" />
 
 ## Reuse authoring logic across rules
 

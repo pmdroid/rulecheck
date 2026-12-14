@@ -12,12 +12,13 @@
 //!
 //! A scope extracts with a regex over each file's text, a regex over each
 //! file's repository-relative path (`from: "path"`), or a structure path over
-//! each file's YAML (`from: "yaml"`) or strict JSON (`from: "json"`), taking
+//! YAML (`from: "yaml"`), strict JSON (`from: "json"`) or static HCL
+//! (`from: "hcl"`), taking
 //! the selected keys or scalar values.
 //!
 //! Every value is compared as text, so the cross-format value policy is: a
 //! regex capture, a path capture and a YAML scalar (untyped, after unquoting)
-//! give their text; a JSON extract gives only mapping keys and JSON strings,
+//! give their text; JSON and HCL extracts give only mapping keys and complete strings,
 //! as decoded, and a selected JSON boolean, null or number cannot be judged
 //! instead of being turned into text. A missing key selects nothing, which is
 //! not the same as a null value. Nothing else is joined, no snippet is evaluated and no repository code
@@ -81,6 +82,7 @@ enum Tagged {
     Path { pattern: String },
     Yaml(ExtractSource),
     Json(ExtractSource),
+    Hcl(ExtractSource),
 }
 
 impl<'de> Deserialize<'de> for ExtractSpec {
@@ -94,7 +96,7 @@ impl<'de> Deserialize<'de> for ExtractSpec {
                 .map(Self::Tagged)
                 .map_err(|err| D::Error::custom(format!("extract: {err}"))),
             _ => Err(D::Error::custom(
-                "extract must be a regex string, or an object with from: \"path\", \"yaml\" or \"json\"",
+                "extract must be a regex string, or an object with from: \"path\", \"yaml\", \"json\" or \"hcl\"",
             )),
         }
     }
@@ -226,6 +228,11 @@ impl ScopeSource {
             ExtractSpec::Tagged(Tagged::Json(source)) => Extract::Structured(
                 source
                     .compile_json()
+                    .map_err(|err| context(format!("extract: {err}")))?,
+            ),
+            ExtractSpec::Tagged(Tagged::Hcl(source)) => Extract::Structured(
+                source
+                    .compile_hcl()
                     .map_err(|err| context(format!("extract: {err}")))?,
             ),
         };

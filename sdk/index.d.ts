@@ -210,15 +210,26 @@ export interface JsonStructure {
 /** A structured rule's format, path and assertion. */
 export type Structure = YamlStructure | JsonStructure | HclStructure;
 
+/** Numeric HCL rule values must be safe integers. */
+export type HclScalar = JsonScalar | number;
+
+export type HclStructurePathSegment =
+  | Exclude<JsonStructurePathSegment, { each: string }>
+  | { each: "mapping" | "sequence"; where?: JsonStructureWhere | { key: string; equals: number; matches?: never } };
+
+export type HclStructureAssert =
+  | Exclude<JsonStructureAssert, { kind: "equals-key-template" | "equals" | "not-equals" | "contains" }>
+  | { kind: "equals" | "not-equals" | "contains"; value: HclScalar };
+
 /**
- * Reads static .tf blocks and attributes. Paths through jsonencode({ ... }) and
+ * Reads static .tf, .tfvars and .hcl files. Paths through jsonencode({ ... }) and
  * jsonencode([ ... ]) see the original object or array. Fixed template text can
  * settle comparisons. A check that still needs an unknown value exits 2.
  */
 export interface HclStructure {
   format: "hcl";
-  path: readonly JsonStructurePathSegment[];
-  assert: Exclude<JsonStructureAssert, { kind: "equals-key-template" }>;
+  path: readonly HclStructurePathSegment[];
+  assert: HclStructureAssert;
 }
 
 /**
@@ -233,6 +244,8 @@ export interface HclStructure {
  *   `take: "key"` takes the mapping key that selected each node, so the path ends in a `key`,
  *   `each: "mapping"` or `descendant` segment; `take: "value"` takes each selected scalar's text. A file that
  *   does not parse, or a selected mapping or sequence where a scalar is taken, cannot be judged.
+ * - `from: "hcl"` takes keys or fully known string values from static HCL.
+ *   Unresolved expressions and partial strings cannot supply a value.
  * - `from: "json"` walks a structure path in a .json file read as strict JSON, like a
  *   {@link JsonStructure}. `take: "key"` takes mapping keys and `take: "value"` takes JSON
  *   strings, both exactly as decoded and never trimmed. `where` keeps JSON types.
@@ -247,7 +260,8 @@ export type ConsistencyExtract =
   | string
   | { from: "path"; pattern: string }
   | { from: "yaml"; path: readonly StructurePathSegment[]; take: "key" | "value" }
-  | { from: "json"; path: readonly JsonStructurePathSegment[]; take: "key" | "value" };
+  | { from: "json"; path: readonly JsonStructurePathSegment[]; take: "key" | "value" }
+  | { from: "hcl"; path: readonly HclStructurePathSegment[]; take: "key" | "value" };
 
 /**
  * One named scope of a consistency rule: files inside the rule's `paths` that also match these

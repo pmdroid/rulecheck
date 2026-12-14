@@ -318,14 +318,20 @@
       }
     },
     "structure": {
-      "description": "format yaml reads .yml and .yaml files as YAML and format json reads .json files as strict RFC 8259 JSON, without executing or expanding anything, and walks path in every document. present reports a document where the path selects nothing; every other assertion reports each selected node that breaks it, so a missing path reports nothing for them. has-path, matches, not-matches, exact-keys and contains report a selected node of the wrong kind; not-matches reports a selected scalar whose text the regex matches, at the first match when the source holds it verbatim and at the scalar otherwise. YAML scalars compare by their text after unquoting, so YAML rule values are strings. JSON scalars keep their type: a string value matches only a JSON string with that decoded text, true or false only that boolean and null only null, and numbers never equal a value or match a regex. Duplicate keys (after decoding for JSON), malformed input, and YAML aliases and << merge keys on the path cannot be judged.",
+      "description": "format hcl reads static .tf, .tfvars and .hcl files and supports safe integer rule values. Format yaml reads .yml and .yaml files as YAML and format json reads .json files as strict RFC 8259 JSON, without executing or expanding anything, and walks path in every document. present reports a document where the path selects nothing; every other assertion reports each selected node that breaks it, so a missing path reports nothing for them. has-path, matches, not-matches, exact-keys and contains report a selected node of the wrong kind; not-matches reports a selected scalar whose text the regex matches, at the first match when the source holds it verbatim and at the scalar otherwise. YAML scalars compare by their text after unquoting, so YAML rule values are strings. JSON scalars keep their type: a string value matches only a JSON string with that decoded text, true or false only that boolean and null only null, and numbers never equal a value or match a regex. Duplicate keys (after decoding for JSON), malformed input, and YAML aliases and << merge keys on the path cannot be judged.",
       "type": "object",
       "required": ["format", "path", "assert"],
       "additionalProperties": false,
       "if": { "properties": { "assert": { "properties": { "kind": { "enum": ["present", "absent"] } } } } },
       "then": { "properties": { "path": { "minItems": 1 } } },
       "oneOf": [
-        { "properties": { "format": { "const": "json" } } },
+        {
+          "properties": {
+            "format": { "const": "json" },
+            "path": { "items": { "properties": { "where": { "properties": { "equals": { "type": ["string", "boolean", "null"] } } } } } },
+            "assert": { "properties": { "value": { "type": ["string", "boolean", "null"] } } }
+          }
+        },
         { "properties": { "format": { "const": "hcl" }, "assert": { "properties": { "kind": { "not": { "const": "equals-key-template" } } } } } },
         {
           "description": "YAML scalars are untyped text, so assertion values and where equals are strings.",
@@ -361,7 +367,7 @@
               "additionalProperties": false,
               "properties": {
                 "kind": { "enum": ["equals", "not-equals", "contains"] },
-                "value": { "type": ["string", "boolean", "null"], "maxLength": 1024 }
+                "value": { "$ref": "#/$defs/structureScalar" }
               }
             },
             {
@@ -446,13 +452,19 @@
       "then": { "required": ["each"] },
       "oneOf": [{ "required": ["key"] }, { "required": ["index"] }, { "required": ["each"] }, { "required": ["descendant"] }]
     },
+    "structureScalar": {
+      "type": ["string", "boolean", "null", "integer"],
+      "maxLength": 1024,
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+    },
     "structureWhere": {
       "type": "object",
       "required": ["key"],
       "additionalProperties": false,
       "properties": {
         "key": { "type": "string", "minLength": 1, "maxLength": 1024 },
-        "equals": { "type": ["string", "boolean", "null"], "maxLength": 1024 },
+        "equals": { "$ref": "#/$defs/structureScalar" },
         "matches": { "type": "string", "minLength": 1, "maxLength": 1024 }
       },
       "oneOf": [{ "required": ["equals"] }, { "required": ["matches"] }]
@@ -469,7 +481,7 @@
       "oneOf": [{ "required": ["key"] }, { "required": ["index"] }]
     },
     "consistency": {
-      "description": "Consistency rules only. Each scope selects files inside the rule's paths, exclude and excludeSets, and extract takes values from each of them: a regex string captures one value per match in the file's text, from path captures one value from the file's repository-relative path, from yaml takes the keys or scalar values a structure path selects, and from json takes the keys or JSON strings a structure path selects in strict JSON. Values compare as text: YAML scalars are untyped text, and a JSON boolean, null or number is never turned into text. A regex, path or YAML value is trimmed of surrounding whitespace, an empty value is dropped and a repeated value counts once. A scope extracts at most 10000 values of at most 1024 bytes. same-values reports each value found in one scope but not the other, at its first occurrence. subset reports each value of left that right lacks, at its first occurrence, and allows extra values on the right. path-exists reports each reference that does not resolve to a regular file of the rule's inventory; a reference resolves lexically from the repository root or from the referencing file's directory, and one that is absolute, contains a backslash, control character, empty segment or .git, or climbs above the root is reported as escaping the repository. A scope with no file, a symlink or submodule in the rule's scope, a file in a from path scope that its pattern does not match, a from yaml or from json file that does not parse or whose path selects a node with no text to take, and a from json path that selects a boolean, null, number, or an empty or whitespace-padded string exit 2.",
+      "description": "Consistency rules only. Each scope selects files inside the rule's paths, exclude and excludeSets, and extract takes values from each of them: a regex string captures one value per match in the file's text, from path captures one value from the file's repository-relative path, from hcl takes statically known strings or keys, from yaml takes the keys or scalar values a structure path selects, and from json takes the keys or JSON strings a structure path selects in strict JSON. Values compare as text: YAML scalars are untyped text, and a JSON boolean, null or number is never turned into text. A regex, path or YAML value is trimmed of surrounding whitespace, an empty value is dropped and a repeated value counts once. A scope extracts at most 10000 values of at most 1024 bytes. same-values reports each value found in one scope but not the other, at its first occurrence. subset reports each value of left that right lacks, at its first occurrence, and allows extra values on the right. path-exists reports each reference that does not resolve to a regular file of the rule's inventory; a reference resolves lexically from the repository root or from the referencing file's directory, and one that is absolute, contains a backslash, control character, empty segment or .git, or climbs above the root is reported as escaping the repository. A scope with no file, a symlink or submodule in the rule's scope, a file in a from path scope that its pattern does not match, a from yaml or from json file that does not parse or whose path selects a node with no text to take, and a from json path that selects a boolean, null, number, or an empty or whitespace-padded string exit 2.",
       "type": "object",
       "required": ["form"],
       "oneOf": [
@@ -557,6 +569,17 @@
               }
             },
             {
+              "description": "Select mapping keys or complete static HCL strings in a .tf, .tfvars or .hcl file.",
+              "type": "object",
+              "required": ["from", "path", "take"],
+              "additionalProperties": false,
+              "properties": {
+                "from": { "const": "hcl" },
+                "path": { "type": "array", "maxItems": 16, "items": { "$ref": "#/$defs/structurePathSegment" } },
+                "take": { "enum": ["key", "value"] }
+              }
+            },
+            {
               "description": "A structure path walked in one .json file read as strict RFC 8259 JSON (no comments or trailing commas). take key takes the mapping key that selected each node, so the path ends in a key, each mapping or descendant segment; take value takes each selected JSON string. Keys and strings are compared exactly as decoded, without trimming. where equals keeps JSON types. A selected boolean, null or number, and an empty or whitespace-padded string, cannot be judged: values are compared as text and Rulecheck does not coerce them.",
               "type": "object",
               "required": ["from", "path", "take"],
@@ -566,7 +589,10 @@
                 "path": {
                   "type": "array",
                   "maxItems": 16,
-                  "items": { "$ref": "#/$defs/structurePathSegment" }
+                  "items": {
+                    "$ref": "#/$defs/structurePathSegment",
+                    "properties": { "where": { "properties": { "equals": { "type": ["string", "boolean", "null"] } } } }
+                  }
                 },
                 "take": { "enum": ["key", "value"] }
               }
