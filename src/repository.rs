@@ -440,7 +440,7 @@ fn scan<'a, 'p>(
     })
 }
 
-fn git_output(root: &Path, args: &[&str], limit: usize) -> Result<Vec<u8>> {
+pub(crate) fn git_output(root: &Path, args: &[&str], limit: usize) -> Result<Vec<u8>> {
     let mut child = Command::new("git")
         .arg("--no-replace-objects")
         .arg("-C")
@@ -518,11 +518,11 @@ fn untracked_paths(others: &[u8]) -> Result<Vec<&str>> {
     Ok(paths)
 }
 
-fn directory_flags() -> OFlags {
+pub(crate) fn directory_flags() -> OFlags {
     OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
 }
 
-fn open_candidate(root: &OwnedFd, path: &str) -> Result<Option<File>> {
+pub(crate) fn open_candidate(root: &OwnedFd, path: &str) -> Result<Option<File>> {
     let mut segments = path.split('/').peekable();
     let mut parent = None;
     while let Some(segment) = segments.next() {

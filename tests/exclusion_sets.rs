@@ -140,6 +140,15 @@ fn builder_resolves_sets_and_scan_and_fixtures_agree() {
     let repo = sample();
     let root = repo.path();
     let (policy, _) = run(build(root, &[]), 0);
+    let (native, _) = run(
+        Command::new(env!("CARGO_BIN_EXE_rulecheck"))
+            .arg("__rulecheck_policy_worker")
+            .arg(root)
+            .output()
+            .unwrap(),
+        0,
+    );
+    assert_eq!(native, policy);
     let document: Value = serde_json::from_str(&policy).unwrap();
     assert_eq!(
         document["sets"],

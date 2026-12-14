@@ -93,12 +93,8 @@ test("every command in the CLI reference runs from the installed CLI", { skip: !
   for (const command of commands) {
     assert.match(help, new RegExp(`^  rulecheck ${command}\\b`, "m"), `help lists ${command}`);
   }
-  // Help names the installed evaluator, not the temporary copy the wrapper runs from.
-  const companion = realpathSync(join(dirname(installed), "rulecheck-evaluator"));
-  assert.ok(help.includes(`reads policy from stdin is ${companion}.`), help);
-  assert.ok(!help.includes(env.TMPDIR), help);
-  assert.match(help, /builder bundled with this installation/);
-
+  assert.match(help, /static data using Oxc/);
+  assert.match(help, /rulecheck-evaluator reads a version 1 policy from stdin/);
   assert.equal(run(["check"], 0), "");
   assert.equal(run(["check", "--untracked"], 0), "");
   assert.match(run(["baseline"], 0), /"baselineVersion"/);

@@ -3,7 +3,7 @@ title: CLI reference
 description: Rulecheck commands, exit codes, and scan scope.
 ---
 
-The installed `rulecheck` command builds policy from `.rulecheck/rules/**/*.rule.ts`, plus any [exclusion sets](../authoring/#named-exclusion-sets) in `.rulecheck/sets/**/*.set.ts`, in the selected checkout and pipes it to the evaluator. `--root DIR` picks the checkout root, which defaults to the current directory. Run from the checkout root or pass `--root`: a subdirectory exits 2 and the message names the root to pass. `--commit SHA` reads rules and files from a full commit instead. `--untracked` adds untracked files that Git doesn't ignore to a working-tree check. `--all-matches` makes `check` report every text match instead of the first per rule and file; see [Every match](#every-match). `--text-budget MIB` sets how much scoped text one `check` reads; see [Scan budget](#scan-budget). `--baseline FILE` compares finding counts with a committed baseline; see [Baselines](../baselines/).
+The installed `rulecheck` command builds policy from `.rulecheck/rules/**/*.rule.ts`, plus any [exclusion sets](../authoring/#named-exclusion-sets) in `.rulecheck/sets/**/*.set.ts`, in the selected checkout using a native worker and evaluates it in Rust. `--root DIR` picks the checkout root, which defaults to the current directory. Run from the checkout root or pass `--root`: a subdirectory exits 2 and the message names the root to pass. `--commit SHA` reads rules and files from a full commit instead. `--untracked` adds untracked files that Git doesn't ignore to a working-tree check. `--all-matches` makes `check` report every text match instead of the first per rule and file; see [Every match](#every-match). `--text-budget MIB` sets how much scoped text one `check` reads; see [Scan budget](#scan-budget). `--baseline FILE` compares finding counts with a committed baseline; see [Baselines](../baselines/).
 
 | Command | Purpose |
 | --- | --- |
@@ -29,11 +29,10 @@ Findings and fixture mismatches go to stdout, one per line. Exit 2 diagnostics g
 
 `validate --format json` writes one [validation result](https://github.com/pmdroid/rulecheck/blob/main/schema/validate-result-v1.json) with diagnostics that include the rule ID and source location when available. Both commands keep their usual exit codes. They write a result to stdout for every command outcome. Argument errors leave stdout empty.
 
-The builder checks each rule's property names and value types before the evaluator sees the policy, and reports a mistake at its place in the rule file with the fixture number:
+The native parser checks static expressions, property names and value types before evaluation. For example, a function call in a rule value produces a source diagnostic.
 
 ```text
-rulecheck build: .rulecheck/rules/demo.rule.ts:16:26: Unknown property col in fixture 2 expect. Use line and column.
-rulecheck: could not build policy from /path/to/checkout/.rulecheck/rules
+rulecheck: .rulecheck/rules/demo.rule.ts:5:12: Unsupported value. Use a plain literal or an earlier literal const.
 ```
 
 The evaluator still checks limits, rule IDs, globs, regex syntax, and syntax selector node kinds and fields. Those messages name the rule ID, such as `[config/no-legacy-mode] invalid regex: …`. Regexes use the Rust dialect. When a JavaScript-only construct such as look-around stops one compiling, the message ends with a `hint:` line ([porting reference](../authoring/#port-a-javascript-regex)).
@@ -137,7 +136,7 @@ A partial result is never a pass, and it is never a complete list of findings. D
 
 ### Benchmark: one run against per-prefix runs
 
-`node tools/bench-text-budget.mjs` builds a synthetic repository with 4 packages of 20 MiB of text each (80 MiB in total, 160 files of 512 KiB) and one text rule per package. It checks the same commit with `--commit` two ways, through the installed wrapper and the release evaluator, and takes the median of 3 runs. With the default 64 MiB budget, one run stops at the fourth package and exits 2. One sample on an 8-core Linux runner:
+`node tools/bench-text-budget.mjs` builds a synthetic repository with 4 packages of 20 MiB of text each (80 MiB in total, 160 files of 512 KiB) and one text rule per package. It checks the same commit with `--commit` two ways, through the previous Node.js wrapper and the release evaluator, and takes the median of 3 runs. With the default 64 MiB budget, one run stops at the fourth package and exits 2. One sample on an 8-core Linux runner:
 
 | Approach | Wrapper runs | Builder starts | Scoped text read | Wall time |
 | --- | --- | --- | --- | --- |
@@ -176,8 +175,8 @@ Both report the same 4 findings. Each file is read once either way, so the scan 
   "resultVersion": 1,
   "source": { "commit": null, "mode": "working-tree" },
   "tools": {
-    "builder": "rulecheck-builder 0.1.0 (TypeScript 5.9.3)",
-    "evaluator": "rulecheck 0.1.0"
+    "builder": "rulecheck-builder 0.2.2 (Oxc)",
+    "evaluator": "rulecheck 0.2.2"
   }
 }
 ```
@@ -196,7 +195,7 @@ The contract:
 - `source.mode` is `commit` with the exact `--commit` SHA, or `working-tree` with `commit: null`. A working-tree scan includes unstaged edits, so no commit describes it exactly. `source.untracked` is `true` when `--untracked` was passed and absent otherwise, so results without the flag keep the shape shown above. `source.matches` is `"all"` when `--all-matches` was passed and absent otherwise. `source.textBudgetMiB` is the `--text-budget` value when it was passed and absent otherwise, which means 64.
 - With `--baseline`, `source.matches` is `"all"`, `source.baselineSha256` is the SHA-256 of the baseline bytes (`null` when they couldn't be read), and `source.strictBaseline` is `true` with `--strict-baseline`. A `baseline` object with `exceeded`, `loose`, `staleRuleIds` and `allowedFindings` is present when a complete scan was compared, and `findings` then lists only the findings of rules and paths in `exceeded`. All of these are absent without `--baseline`; see [Baselines](../baselines/#result-document).
 - `tools.evaluator` is the evaluator version. The installed `rulecheck` command sets `tools.builder`. The low-level evaluator reports `null` because it reads policy from stdin.
-- If the builder fails, the installed command still writes an error result. It carries the builder's messages as diagnostics and `null` policy fields. Invalid arguments, including a short `--commit` value, `--untracked` with `--commit`, or a `--root` that is not the checkout root, produce no document, only a usage message and exit 2. Treat a missing or unparsable document as `error`.
+- If the builder fails, the installed command still writes an error result. It carries the builder's messages as diagnostics and `null` policy fields. Invalid arguments, including a short `--commit` value or `--untracked` with `--commit`, produce no document, only a usage message and exit 2. Treat a missing or unparsable document as `error`.
 
 ## Rule inventory
 
@@ -219,7 +218,7 @@ The contract:
       "tags": ["adr/0007", "domain/billing"]
     }
   ],
-  "tools": { "evaluator": "rulecheck 0.1.0" }
+  "tools": { "evaluator": "rulecheck 0.2.2" }
 }
 ```
 
@@ -243,22 +242,22 @@ Every limit fails closed with exit 2 and a message naming the limit:
 | Scoped text in one scan | 64 MiB by default; `--text-budget` sets 1 to 1024 MiB. Reaching it stops with partial findings. |
 | Git index or tree listing | 8 MiB |
 | Findings | 10,000 |
+| Native builder and non-interactive evaluation | 120 seconds each |
 | Structured YAML or JSON file | 128 levels and 200,000 nodes as written; through YAML aliases, 128 levels, 12,800,000 node reads per file and 200,000 selections per path segment ([details](../authoring/#structured-yaml-rules)) |
 | Values in one consistency scope | 10,000 distinct values and 1,000,000 extraction attempts for `same-values` and `subset`; 10,000 references for `path-exists` |
 | Baseline file | 4 MiB, and 1 to 10,000 per rule and path |
-| Builder run, and evaluator run under the installed command | 120 s each |
 
 The builder, the installed command, the evaluator and `schema/policy-v1.json` share the policy limits, so a policy one of them accepts is never refused by another. A rules directory with more than 1024 `.rule.ts` files fails the same way in the working tree and with `--commit`:
 
 ```text
-rulecheck build: .rulecheck/rules: more than 1024 .rule.ts files; a policy holds at most 1024 rules
+rulecheck: .rulecheck/rules: more than 1024 .rule.ts files
 ```
 
 The other limits don't grow with the rule count. The 10,000-finding limit and the text budget apply to the whole scan, not to each rule, and a file in the scope of many rules is read and counted once. Syntax rules that apply to the same file share one parse. The policy as a whole has at most 4096 path and exclusion globs after [exclusion sets](../authoring/#reusable-exclusion-sets-and-content-skips) are resolved, which bounds the matching work per path, so 1024 rules average at most 4 globs each. Each rule still has its own limits: 64 path and 64 exclude globs, 64 fixtures, and a pattern of up to 4096 bytes. A regex compiles to at most 256 KiB, so 1024 regex rules with the most complex patterns can take a few hundred MiB of memory. Prefer literal patterns and a few narrow regexes.
 
 ### Large policies
 
-`node tools/bench-rules.mjs` builds a synthetic repository with N rule files (default 360) in nested package directories, 30 per package, cycling through literal, regex, forbidden-path and TypeScript syntax rules. Each package has 20 source files of 8 KiB, and every other package has one violation per rule. Through the installed wrapper and the release evaluator, it times the builder alone, `validate`, `test`, a working-tree `check` and a `check --commit` of the same snapshot, takes the median of 3 runs, and checks that both checks report the same findings. Samples on an 8-core Linux runner:
+`node tools/bench-rules.mjs` builds a synthetic repository with N rule files (default 360) in nested package directories, 30 per package, cycling through literal, regex, forbidden-path and TypeScript syntax rules. Each package has 20 source files of 8 KiB, and every other package has one violation per rule. Through the previous Node.js wrapper and the release evaluator, it times the builder alone, `validate`, `test`, a working-tree `check` and a `check --commit` of the same snapshot, takes the median of 3 runs, and checks that both checks report the same findings. Samples on an 8-core Linux runner:
 
 | Rules | Source files | Policy JSON | Build | `validate` | `test` | `check` | `check --commit` |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -315,35 +314,17 @@ Rule sources under `.rulecheck/` are scan candidates like any other file, in bot
 
 ## Installed commands and checkout tools
 
-`cargo install --locked rulecheck` and the [release archives](../install/) install the same two executables and nothing else: `rulecheck` and `rulecheck-evaluator`, side by side in one `bin` directory. The builder (`tools/build.mjs`) and the wrapper (`bin/rulecheck.mjs`) are embedded in `rulecheck`, which runs them from a private temporary directory for each command. They aren't installed as files, and nothing is written to the checked repository.
+`cargo install --locked rulecheck` and the [release archives](../install/) install the same two executables and nothing else: `rulecheck` and `rulecheck-evaluator`, side by side in one `bin` directory. The CLI uses Oxc to parse rule and set files as static data. It builds and evaluates the policy in memory. No SDK code is loaded, and checks need no compiler download or cache.
 
 | Command | Where it runs | What it needs |
 | --- | --- | --- |
-| `rulecheck check`, `baseline`, `test`, `list`, `validate` | Installed | Node.js 20 or later on `PATH`, and npm on the first run to set up the pinned compiler |
-| `rulecheck help` | Installed | Node.js on `PATH`, because the embedded wrapper prints the help |
+| `rulecheck check`, `baseline`, `test`, `list`, `validate` | Installed | Git |
+| `rulecheck help` | Installed | Nothing else |
 | `rulecheck schema`, `--version` | Installed | Nothing else |
 | `rulecheck-evaluator <command>` | Installed | Policy JSON on stdin |
 | `node tools/build.mjs`, `npm run --silent build` | Rulecheck checkout only | `npm ci --ignore-scripts` in that checkout |
 | `node bin/rulecheck.mjs` | Rulecheck checkout only | `npm ci --ignore-scripts` and `cargo build --release`, because it runs `target/release/rulecheck-evaluator` |
 | `node tools/check-ci.mjs`, `tools/reproduce.mjs`, `tools/bench-rules.mjs`, `tools/bench-text-budget.mjs`, `tools/bench-node.mjs`, `tools/pilot.mjs` | Rulecheck checkout only | `npm ci --ignore-scripts` and a built evaluator, passed as an argument or under `target/release` |
-
-### What Node.js costs a check
-
-`node tools/bench-node.mjs --bin PATH/TO/rulecheck` builds a synthetic checkout and times an installed `rulecheck` with Node.js on `PATH`. Then it runs every command with a `PATH` that holds only `git`. One sample, from a release build installed with `cargo install --locked --path .` on a 16-core Linux runner with Node.js 24, used 24 rules (literal, regex, TypeScript syntax and structured JSON) and 400 clean TypeScript files of about 4 KiB, with medians of 5 runs:
-
-| With Node.js on `PATH` | Median |
-| --- | --- |
-| `node -e 0`, one Node.js start | 72 ms |
-| The builder alone, `tools/build.mjs` | 836 ms |
-| `rulecheck validate`: build and load the policy, no scan | 1014 ms |
-| `rulecheck-evaluator check` with the built policy on stdin: the scan alone | 540 ms |
-| `rulecheck check`: the whole command | 1548 ms |
-
-Loading the policy, mostly the TypeScript compiler parsing the rule files, took about two thirds of the check here, and the scan took about one third. The share depends on the number of rules and the amount of text in scope. Without Node.js, `check`, `baseline`, `test`, `list`, `validate` and `help` exit 2 with `rulecheck: could not run Node.js (install Node 20 or newer)`, and `schema` and `--version` exit 0. Rulecheck has no standalone compiler, and none is planned for v1.
-
-Use the installed `rulecheck` in another repository. A `node tools/...` command in these docs means a Rulecheck source checkout of the version you are testing, not the installation.
-
-There is no installed command that prints the policy JSON, and none is planned for v1. Every evaluator command already runs through `rulecheck` with its bundled builder, including `check --format json`, whose result records the SHA-256 of the exact policy bytes. Printing the policy matters only to tooling that pins the builder and the evaluator separately, such as exact-commit shadow CI, and that tooling builds both from a reviewed source checkout anyway. An installed `build` command would also make a generated policy file easy to commit, which v1 avoids on purpose. The installed `rulecheck-evaluator` reads policy JSON from stdin for anyone who has it.
 
 ## Low-level pipeline
 

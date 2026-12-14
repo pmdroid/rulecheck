@@ -3,7 +3,7 @@ title: Install from release archives
 description: Download a checksummed Rulecheck CLI archive for Linux or macOS, directly or with mise.
 ---
 
-Each `rust-vX.Y.Z` release on GitHub carries native archives of the full CLI, so you can install Rulecheck without a Rust toolchain. The archive holds the same two executables that `cargo install --locked rulecheck` builds: `rulecheck` and its evaluator, `rulecheck-evaluator`. You still need Git and Node.js 20 or later with npm. On the first rule command, Rulecheck installs its pinned TypeScript compiler into `$XDG_CACHE_HOME/rulecheck` or `~/.cache/rulecheck`, as the [quickstart](../quickstart/) describes.
+Each `rust-vX.Y.Z` release on GitHub carries native archives of the full CLI, so you can install Rulecheck without a Rust toolchain. The archive holds the same two executables that `cargo install --locked rulecheck` builds: `rulecheck` and its evaluator, `rulecheck-evaluator`. The native CLI requires Git. It reads TypeScript rules offline with Oxc.
 
 ## Targets and file names
 

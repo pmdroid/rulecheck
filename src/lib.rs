@@ -1,3 +1,4 @@
+mod authoring;
 mod baseline;
 mod consistency;
 mod dialect;
@@ -34,11 +35,13 @@ const VALIDATE_RESULT_VERSION: u32 = 1;
 const HELP: &str = "\
 rulecheck: deterministic repository checks
 
-  npm run --silent build -- [--root DIR]    Emit a policy from TypeScript rules
+  rulecheck builds policy from .rulecheck/rules/**/*.rule.ts as static data using Oxc.
+  Use --root DIR or --commit SHA with check, baseline, test, list or validate.
+  rulecheck-evaluator reads a version 1 policy from stdin instead.
   rulecheck schema                          Print the version 1 JSON schema
   rulecheck help                            Print this help
   rulecheck validate [--strict-fixtures] [--format human|json]
-                                            Validate a policy from stdin
+                                            Validate a policy
   rulecheck list [--id-prefix PREFIX] [--format human|json]
                                             List policy rule IDs, or with json
                                             the rule inventory with tags
@@ -94,8 +97,39 @@ enum Format {
     Json,
 }
 
-fn main() -> ExitCode {
-    match run(std::env::args_os().skip(1)) {
+#[derive(Clone, Copy, PartialEq)]
+pub enum Source {
+    Stdin,
+    TypeScript,
+}
+
+impl Options {
+    fn builder(&self) -> Option<String> {
+        (self.source == Source::TypeScript)
+            .then(|| format!("rulecheck-builder {} (Oxc)", env!("CARGO_PKG_VERSION")))
+    }
+}
+
+/// The installed CLI historically limits each non-interactive phase to two
+/// minutes. Dropping the sender at the end of a phase disarms its deadline.
+fn deadline(phase: &'static str) -> Result<std::sync::mpsc::Sender<()>> {
+    use std::sync::mpsc::{RecvTimeoutError, channel};
+    let (done, rx) = channel();
+    std::thread::Builder::new()
+        .spawn(move || {
+            if let Err(RecvTimeoutError::Timeout) =
+                rx.recv_timeout(std::time::Duration::from_secs(120))
+            {
+                eprintln!("rulecheck: {phase} timed out after 120 seconds");
+                std::process::exit(2);
+            }
+        })
+        .map_err(|e| format!("cannot start {phase} timer: {e}"))?;
+    Ok(done)
+}
+
+pub fn run(source: Source) -> ExitCode {
+    match dispatch(source, std::env::args_os().skip(1)) {
         Ok(code) => ExitCode::from(code),
         Err(error) => {
             eprintln!("rulecheck: {error}");
@@ -106,6 +140,7 @@ fn main() -> ExitCode {
 
 /// Parsed command-line flags. Each command accepts only its own.
 struct Options {
+    source: Source,
     root: PathBuf,
     commit: Option<String>,
     untracked: bool,
@@ -120,12 +155,33 @@ struct Options {
     tui: bool,
 }
 
-fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8> {
+fn valid_sha(sha: &str) -> bool {
+    matches!(sha.len(), 40 | 64) && sha.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn dispatch(source: Source, mut args: impl Iterator<Item = OsString>) -> Result<u8> {
     let Some(command) = args.next() else {
         eprintln!("{HELP}");
         return Err("missing command; run rulecheck help".into());
     };
     let command = command.to_str().ok_or("expected a UTF-8 command")?;
+    if source == Source::TypeScript && command == authoring::WORKER {
+        let root = args.next().ok_or("missing checkout root")?;
+        let commit = args
+            .next()
+            .map(|s| s.into_string().map_err(|_| COMMIT_HINT))
+            .transpose()?;
+        if args.next().is_some() || commit.as_deref().is_some_and(|s| !valid_sha(s)) {
+            return Err(COMMIT_HINT.into());
+        }
+        let _timer = deadline("policy builder")?;
+        let bytes = authoring::build(Path::new(&root), commit.as_deref())?;
+        io::stdout()
+            .lock()
+            .write_all(&bytes)
+            .map_err(|e| e.to_string())?;
+        return Ok(0);
+    }
     if command == syntax::PARSER_WORKER_COMMAND {
         let backend = args
             .next()
@@ -142,6 +198,8 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8> {
     }
 
     let scans = matches!(command, "check" | "baseline");
+    let accepts_source =
+        scans || (source == Source::TypeScript && matches!(command, "list" | "test" | "validate"));
     let mut root = None;
     let mut commit = None;
     let mut prefix = None;
@@ -156,19 +214,16 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8> {
     let mut tui = false;
     while let Some(flag) = args.next() {
         match flag.to_str() {
-            Some("--root") if scans && root.is_none() => {
+            Some("--root") if accepts_source && root.is_none() => {
                 root = Some(PathBuf::from(
                     args.next().ok_or("--root requires a directory")?,
                 ));
             }
-            Some("--commit") if scans && commit.is_none() => {
+            Some("--commit") if accepts_source && commit.is_none() => {
                 commit = Some(
                     args.next()
                         .and_then(|value| value.into_string().ok())
-                        .filter(|sha| {
-                            matches!(sha.len(), 40 | 64)
-                                && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
-                        })
+                        .filter(|sha| valid_sha(sha))
                         .ok_or(COMMIT_HINT)?,
                 );
             }
@@ -233,6 +288,7 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8> {
         return Err("--write requires --baseline FILE, the file to regenerate".into());
     }
     let options = Options {
+        source,
         root: root.unwrap_or_else(|| PathBuf::from(".")),
         commit,
         untracked,
@@ -248,14 +304,37 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8> {
     };
 
     match command {
-        "help" | "-h" | "--help" => println!("{HELP}"),
-        "-V" | "--version" => println!("rulecheck {}", env!("CARGO_PKG_VERSION")),
-        "schema" => print!("{}", include_str!("../schema/policy-v1.json")),
-        "check" => return check(&options),
-        "baseline" => return regenerate(&options),
-        "validate" | "test" => return test_or_validate(command, &options),
+        "help" | "-h" | "--help" => {
+            println!("{HELP}");
+            return Ok(0);
+        }
+        "-V" | "--version" => {
+            println!("rulecheck {}", env!("CARGO_PKG_VERSION"));
+            return Ok(0);
+        }
+        "schema" => {
+            print!("{}", include_str!("../schema/policy-v1.json"));
+            return Ok(0);
+        }
+        "list" | "check" | "baseline" | "test" | "validate" => (),
+        _ => return Err(format!("unknown command {command:?}; run rulecheck help")),
+    }
+    let bytes = match source {
+        Source::Stdin => policy::read(io::stdin().lock()),
+        Source::TypeScript => authoring::read_policy(&options.root, options.commit.as_deref()),
+    };
+    let interactive = options.tui && options.format == Format::Human && terminal::supported();
+    let _timer = if source == Source::TypeScript && !interactive {
+        Some(deadline("evaluation")?)
+    } else {
+        None
+    };
+    match command {
+        "check" => return check(&options, bytes),
+        "baseline" => return regenerate(&options, &bytes?),
+        "validate" | "test" => return test_or_validate(command, &options, bytes),
         "list" => {
-            let bytes = policy::read(io::stdin().lock())?;
+            let bytes = bytes?;
             let rules = policy::load(&bytes)?;
             let rules = select(&rules, options.prefix.as_deref())?;
             if options.format == Format::Json {
@@ -264,7 +343,7 @@ fn run(mut args: impl Iterator<Item = OsString>) -> Result<u8> {
                 rules.iter().for_each(|rule| println!("{}", rule.id));
             }
         }
-        _ => return Err(format!("unknown command {command:?}; run rulecheck help")),
+        _ => unreachable!(),
     }
     Ok(0)
 }
@@ -448,7 +527,7 @@ fn sha256(bytes: &[u8]) -> String {
     format!("sha256:{:x}", Sha256::digest(bytes))
 }
 
-/// Reads policy from stdin and scans the checkout or commit. Human output keeps
+/// Reads policy and scans the checkout or commit. Human output keeps
 /// the line format `path:line:column: [id] remediation`. JSON output always
 /// writes one result document to stdout, including when the scan cannot judge,
 /// and repeats diagnostics on stderr in the human form.
@@ -456,11 +535,10 @@ fn sha256(bytes: &[u8]) -> String {
 /// With `--baseline`, every match is counted and only the findings of a rule
 /// and path over their allowance are reported. The baseline is read and
 /// validated before any file is scanned, and a partial scan is never compared.
-fn check(options: &Options) -> Result<u8> {
+fn check(options: &Options, bytes: Result<Vec<u8>>) -> Result<u8> {
     let prefix = options.prefix.as_deref();
     let commit = options.commit.as_deref();
     let strict = options.strict_baseline;
-    let bytes = policy::read(io::stdin().lock());
     let digest = bytes.as_ref().ok().map(|bytes| sha256(bytes));
     let rules = bytes.and_then(|bytes| policy::load(&bytes));
     let selected = rules
@@ -730,7 +808,7 @@ fn check(options: &Options) -> Result<u8> {
         "command": "check",
         "outcome": outcome,
         "exitCode": code,
-        "tools": { "evaluator": format!("rulecheck {}", env!("CARGO_PKG_VERSION")), "builder": null },
+        "tools": { "evaluator": format!("rulecheck {}", env!("CARGO_PKG_VERSION")), "builder": options.builder() },
         "policy": {
             "version": rules.as_ref().ok().map(|_| 1),
             "sha256": digest,
@@ -767,9 +845,9 @@ fn write_json(document: &Value) {
 /// scan, an empty text scope, a findings cap, a file a syntax rule cannot
 /// parse or a finding of a syntax rule without `matches: "all"` records
 /// nothing and exits 2.
-fn regenerate(options: &Options) -> Result<u8> {
+fn regenerate(options: &Options, bytes: &[u8]) -> Result<u8> {
     let prefix = options.prefix.as_deref();
-    let rules = policy::load(&policy::read(io::stdin().lock())?)?;
+    let rules = policy::load(bytes)?;
     let selected = select(&rules, prefix)?;
     let existing = match (&options.baseline, prefix) {
         (Some(path), Some(_)) => baseline::read(path, true)?
@@ -866,7 +944,7 @@ fn finding_json(finding: &repository::Finding) -> Value {
     value
 }
 
-fn test_or_validate(command: &str, options: &Options) -> Result<u8> {
+fn test_or_validate(command: &str, options: &Options, bytes: Result<Vec<u8>>) -> Result<u8> {
     let json_output = options.format == Format::Json;
     let prefix = options.prefix.as_deref();
     let mut policy = Value::Null;
@@ -876,7 +954,7 @@ fn test_or_validate(command: &str, options: &Options) -> Result<u8> {
     let mut uncovered = Vec::new();
     let mut diagnostics = Vec::new();
     let result: Result<u8> = (|| {
-        let bytes = policy::read(io::stdin().lock())?;
+        let bytes = bytes?;
         let rules = policy::load(&bytes)?;
         if json_output && command == "test" {
             policy = json!({
@@ -916,8 +994,7 @@ fn test_or_validate(command: &str, options: &Options) -> Result<u8> {
             (2, "error")
         }
     };
-    let tools =
-        json!({ "evaluator": format!("rulecheck {}", env!("CARGO_PKG_VERSION")), "builder": null });
+    let tools = json!({ "evaluator": format!("rulecheck {}", env!("CARGO_PKG_VERSION")), "builder": options.builder() });
     let document = if command == "test" {
         json!({
             "testResultVersion": TEST_RESULT_VERSION, "outcome": outcome, "exitCode": code,
@@ -938,6 +1015,12 @@ fn test_or_validate(command: &str, options: &Options) -> Result<u8> {
                     .and_then(|text| text.split_once("] "))
                 {
                     diagnostic["ruleId"] = json!(id);
+                } else if options.source == Source::TypeScript
+                    && let Some((file, line, column)) = authoring::location(message)
+                {
+                    diagnostic["file"] = json!(file);
+                    diagnostic["line"] = json!(line);
+                    diagnostic["column"] = json!(column);
                 }
                 diagnostic
             })

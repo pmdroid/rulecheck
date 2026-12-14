@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Measures what an installed `rulecheck` needs Node.js for, and what Node costs
-// a check, on a synthetic checkout.
+// Compares the reference TypeScript builder with native commands and checks
+// installed CLI behavior with only Git on PATH.
 //
 //   node tools/bench-node.mjs --bin PATH/TO/rulecheck [--rules N] [--files N] [--runs N]
 //
@@ -12,14 +12,12 @@
 //
 // With Node.js on PATH it reports the median wall time (of --runs, default 5) of:
 //   - `node -e 0`, the bare start of one Node.js process;
-//   - the builder alone (this checkout's tools/build.mjs, which the installed CLI embeds);
+//   - the reference builder alone (this checkout's tools/build.mjs);
 //   - `rulecheck validate`, which builds and loads the policy without scanning;
 //   - `rulecheck-evaluator check` with the built policy on stdin, the scan alone;
 //   - `rulecheck check`, the whole command.
 // Then it runs every command with a PATH that holds only git, and reports each
-// exit code and the first line of stderr. The compiler cache lives in a
-// temporary XDG_CACHE_HOME that is set up once before timing. Every file and
-// rule is synthetic.
+// exit code and the first line of stderr. Every file and rule is synthetic.
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -126,7 +124,7 @@ try {
   for (let n = 0; n < files; n++) write(`packages/p${n % packages}/src/file-${n}.ts`, source(n));
   run("git", ["add", "-A"]);
 
-  // One-time compiler setup, outside the timings.
+  // Warm the native command before timing.
   run(rulecheck, ["validate"]);
   const policy = run(process.execPath, [builder, "--root", repo]).stdout;
 
