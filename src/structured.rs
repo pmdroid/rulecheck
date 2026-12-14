@@ -101,7 +101,9 @@ impl Format {
         match self {
             Self::Yaml => path.ends_with(".yml") || path.ends_with(".yaml"),
             Self::Json => path.ends_with(".json"),
-            Self::Hcl => path.ends_with(".tf"),
+            Self::Hcl => [".tf", ".tfvars", ".hcl"]
+                .iter()
+                .any(|ext| path.ends_with(ext)),
         }
     }
 }
@@ -208,9 +210,10 @@ enum Assert {
     },
 }
 
-/// A rule's scalar value: a string, or for JSON a boolean or null.
+/// Expected scalar. Only HCL accepts an integer in the rule.
 enum Expected {
     Text(String),
+    Integer(i64),
     Boolean(bool),
     Null,
 }
@@ -228,6 +231,9 @@ impl Expected {
                 Self::Text(want),
             ) => text == want,
             (Value::Scalar(_, Type::Boolean(value)), Self::Boolean(want)) => value == want,
+            (Value::Scalar(n, Type::Number), Self::Integer(want)) => {
+                n.parse::<i64>().ok() == Some(*want)
+            }
             (Value::Scalar(_, Type::Null), Self::Null) => true,
             _ => false,
         })
@@ -327,6 +333,11 @@ fn expected(value: serde_json::Value, format: Format, what: &str) -> Result<Expe
         (Json::String(_), _) => Err(format!(
             "{what} must be at most {MAX_VALUE} bytes without control characters"
         )),
+        (Json::Number(value), Format::Hcl) => value
+            .as_i64()
+            .filter(|n| n.unsigned_abs() <= 9_007_199_254_740_991)
+            .map(Expected::Integer)
+            .ok_or_else(|| format!("{what} must be a safe integer for HCL")),
         (Json::Bool(value), Format::Json | Format::Hcl) => Ok(Expected::Boolean(value)),
         (Json::Null, Format::Json | Format::Hcl) => Ok(Expected::Null),
         (value @ (Json::Bool(_) | Json::Null), Format::Yaml) => Err(format!(
@@ -494,7 +505,7 @@ impl Structure {
     }
 }
 
-/// A consistency scope's YAML or JSON extract as written: a structure path
+/// A consistency scope's structured extract as written: a structure path
 /// and which text of each selected node becomes a value.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -512,14 +523,14 @@ enum Take {
     Value,
 }
 
-/// A compiled YAML or JSON extract.
+/// A compiled structured extract.
 pub struct Extractor {
     format: Format,
     path: Vec<Step>,
     take: Take,
 }
 
-/// The JSON type of a scalar that a consistency value cannot come from.
+/// The type of a scalar that a consistency value cannot come from.
 fn untaken(kind: Type) -> Option<&'static str> {
     match kind {
         Type::Plain | Type::String | Type::HclString => None,
@@ -539,6 +550,10 @@ impl ExtractSource {
     /// types, like a structured JSON rule's.
     pub fn compile_json(self) -> Result<Extractor> {
         self.compile_as(Format::Json)
+    }
+
+    pub fn compile_hcl(self) -> Result<Extractor> {
+        self.compile_as(Format::Hcl)
     }
 
     fn compile_as(self, format: Format) -> Result<Extractor> {
@@ -568,7 +583,7 @@ impl Extractor {
     /// has no text to take, cannot be judged.
     ///
     /// Values are compared as text with values of any other extract, so a
-    /// JSON extract takes only keys and JSON strings, exactly as decoded. A
+    /// JSON or HCL extract takes only keys and complete strings, exactly as decoded. A
     /// selected boolean, null or number, and a string that is empty or has
     /// surrounding whitespace (which other extracts trim), cannot be judged
     /// rather than being turned into text.
@@ -578,7 +593,9 @@ impl Extractor {
                 Format::Yaml => {
                     "yaml extracts apply to .yml and .yaml files; narrow the scope's paths"
                 }
-                Format::Hcl => unreachable!("no HCL extraction in v1"),
+                Format::Hcl => {
+                    "hcl extracts apply to .tf, .tfvars and .hcl files; narrow the scope's paths"
+                }
                 Format::Json => "json extracts apply to .json files; narrow the scope's paths",
             }
             .into());
@@ -586,11 +603,16 @@ impl Extractor {
         let documents = match self.format {
             Format::Yaml => parse(content)?,
             Format::Json => parse_json(content)?,
-            Format::Hcl => hcl::parse(content)?,
+            Format::Hcl => hcl::parse(path, content)?,
         };
         let what = match self.take {
             Take::Key => "key",
             Take::Value => "value",
+        };
+        let language = if matches!(self.format, Format::Hcl) {
+            "HCL"
+        } else {
+            "JSON"
         };
         let mut values = Vec::new();
         // A node reached through several aliases is one authored value.
@@ -607,20 +629,23 @@ impl Extractor {
                 };
                 let node = &nodes[index];
                 match &node.value {
+                    Value::Partial(_) | Value::Opaque(_) => return Err(node.unknown()),
                     Value::Scalar(_, kind) if untaken(*kind).is_some() => {
                         let kind = untaken(*kind).unwrap_or_default();
                         return Err(format!(
-                            "the extract path selects {} at {}:{} where a JSON string {what} is \
+                            "the extract path selects {} at {}:{} where a {language} string {what} is \
                              taken; Rulecheck compares extracted values as text and does not \
-                             turn JSON booleans, null or numbers into text, so select strings \
+                             turn {language} booleans, null or numbers into text, so select strings \
                              or keys",
                             kind, node.line, node.column
                         ));
                     }
-                    Value::Scalar(text, Type::String) if text.is_empty() || text.trim() != text => {
+                    Value::Scalar(text, Type::String | Type::HclString)
+                        if text.is_empty() || text.trim() != text =>
+                    {
                         return Err(format!(
-                            "the extract path selects the JSON string \"{}\" at {}:{}, which is \
-                             empty or has surrounding whitespace; JSON values compare exactly as \
+                            "the extract path selects the {language} string \"{}\" at {}:{}, which is \
+                             empty or has surrounding whitespace; {language} values compare exactly as \
                              decoded and are not trimmed, so fix the {what} or narrow the path",
                             crate::message::shown(text),
                             node.line,
@@ -717,6 +742,15 @@ impl Node {
             Value::Opaque(_) => Err(self.unknown()),
             _ => Ok(text(self).is_some_and(|text| pattern.regex.is_match(text))),
         }
+    }
+
+    // An unresolved dynamic block might generate zero entries. Even
+    // its presence is unknown, unlike an attribute with an opaque value.
+    fn check_presence(&self) -> Result<()> {
+        if matches!(self.value, Value::Opaque("dynamic block")) {
+            return Err(self.unknown());
+        }
+        Ok(())
     }
 
     fn judgeable(&self) -> Result<()> {
@@ -824,6 +858,7 @@ impl<'a> Walk<'a> {
                 site.line, site.column
             ));
         }
+        nodes[index].check_presence()?;
         let Value::Alias(target) = nodes[index].value else {
             return Ok((index, trail.clone()));
         };
@@ -856,10 +891,14 @@ impl<'a> Walk<'a> {
     fn lookup(&mut self, pairs: &[(usize, usize)], key: &str) -> Result<Option<(usize, usize)>> {
         self.read(pairs.len())?;
         let nodes = self.nodes;
-        Ok(pairs
+        let found = pairs
             .iter()
             .copied()
-            .find(|&(k, _)| key_text(nodes, k) == Some(key)))
+            .find(|&(k, _)| key_text(nodes, k) == Some(key));
+        if let Some((_, id)) = found {
+            nodes[id].check_presence()?;
+        }
+        Ok(found)
     }
 
     /// Applies one fixed step to a selected node, adding what it selects.
@@ -996,7 +1035,7 @@ impl StructuredMatcher {
                 Format::Yaml => {
                     "structured yaml rules apply to .yml and .yaml files; narrow the path scope"
                 }
-                Format::Hcl => "structured hcl rules apply to .tf files; narrow the path scope",
+                Format::Hcl => "structured hcl rules apply to .tf, .tfvars and .hcl files; narrow the path scope",
                 Format::Json => "structured json rules apply to .json files; narrow the path scope",
             }
             .into());
@@ -1004,7 +1043,7 @@ impl StructuredMatcher {
         let documents = match self.format {
             Format::Yaml => parse(content)?,
             Format::Json => parse_json(content)?,
-            Format::Hcl => hcl::parse(content)?,
+            Format::Hcl => hcl::parse(path, content)?,
         };
         if let Check::Derived(derived) = &self.check {
             let mut hits = std::collections::BTreeMap::new();
@@ -1147,7 +1186,8 @@ impl StructuredMatcher {
                     no_merge(nodes, pairs, node)?;
                     walk.read(pairs.len())?;
                     let mut seen = 0;
-                    for &(k, _) in pairs {
+                    for &(k, v) in pairs {
+                        nodes[v].check_presence()?;
                         match key_text(nodes, k) {
                             Some(text) if keys.contains(text) => seen += 1,
                             _ => {

@@ -242,12 +242,14 @@ function checkShape(rule, fail, setNames) {
     }
   }
 
-  // A structure value: a string, or for JSON also a boolean or null. YAML scalars are untyped text.
-  const isScalar = (json) => (value) => typeof value === "string" || (json && (typeof value === "boolean" || value === null));
-  const scalarWant = (json) => json ? "a string, boolean or null" : "a string";
+  const isScalar = (format) => (value) => typeof value === "string" ||
+    (format !== "yaml" && (typeof value === "boolean" || value === null)) ||
+    (format === "hcl" && Number.isSafeInteger(value));
+  const scalarWant = (format) => format === "hcl" ? "a string, safe integer, boolean or null" :
+    format === "json" ? "a string, boolean or null" : "a string";
 
   // The segments of a structure path, shared by structured rules and YAML extracts.
-  function pathSegments(path, name, json = false) {
+  function pathSegments(path, name, format) {
     for (const [index, segment] of path.entries()) {
       const label = `${name} ${index + 1}`;
       const steps = isObject(segment) ? Object.keys(segment).filter((key) => key !== "where") : [];
@@ -276,7 +278,7 @@ function checkShape(rule, fail, setNames) {
         for (const key of ["key", "matches"]) {
           expect(filter, key, `${label} where`, (value) => typeof value === "string", "a string");
         }
-        expect(filter, "equals", `${label} where`, isScalar(json), scalarWant(json));
+        expect(filter, "equals", `${label} where`, isScalar(format), scalarWant(format));
       }
     }
   }
@@ -367,17 +369,17 @@ function checkShape(rule, fail, setNames) {
       expect(scope, "paths", label, isStrings, "an array of glob strings");
       expect(scope, "exclude", label, isStrings, "an array of glob strings");
       expect(scope, "extract", label, (value) => typeof value === "string" || isObject(value),
-        'a regex string, or an object { from: "path", pattern }, { from: "yaml", path, take } or { from: "json", path, take }');
+        'a regex string, or an object { from: "path", pattern }, { from: "yaml", path, take }, { from: "json", path, take } or { from: "hcl", path, take }');
       if (isObject(scope.extract)) {
         const extract = scope.extract;
         const extractLabel = `${label} extract`;
-        expect(extract, "from", extractLabel, (value) => ["path", "yaml", "json"].includes(value), '"path", "yaml" or "json"');
+        expect(extract, "from", extractLabel, (value) => ["path", "yaml", "json", "hcl"].includes(value), '"path", "yaml", "json" or "hcl"');
         const keys = extract.from === "path" ? ["from", "pattern"] : ["from", "path", "take"];
         fields(extract, `the ${extractLabel}`, keys, keys);
         expect(extract, "pattern", extractLabel, (value) => typeof value === "string", "a regex string");
         expect(extract, "take", extractLabel, (value) => ["key", "value"].includes(value), '"key" or "value"');
         expect(extract, "path", extractLabel, (value) => Array.isArray(value), "an array of path segments");
-        if (Array.isArray(extract.path)) pathSegments(extract.path, `${extractLabel} path`, extract.from === "json");
+        if (Array.isArray(extract.path)) pathSegments(extract.path, `${extractLabel} path`, extract.from);
       }
     }
   }
@@ -400,9 +402,9 @@ function checkShape(rule, fail, setNames) {
     const structure = rule.structure;
     fields(structure, "the structure", ["format", "path", "assert"], ["format", "path", "assert"]);
     expect(structure, "format", "structure", (value) => ["yaml", "json", "hcl"].includes(value), '"yaml", "json" or "hcl"');
-    const json = structure.format !== "yaml";
+    const format = structure.format;
     expect(structure, "path", "structure", (value) => Array.isArray(value), "an array of path segments");
-    pathSegments(structure.path, "structure path", json);
+    pathSegments(structure.path, "structure path", format);
     expect(structure, "assert", "structure", isObject, "an assertion object");
     const assert = structure.assert;
     const kinds = {
@@ -415,7 +417,7 @@ function checkShape(rule, fail, setNames) {
     for (const name of ["keyPattern", "valueTemplate", "message"]) {
       expect(assert, name, "structure assert", (value) => typeof value === "string", "a string");
     }
-    expect(assert, "value", "structure assert", isScalar(json), scalarWant(json));
+    expect(assert, "value", "structure assert", isScalar(format), scalarWant(format));
     expect(assert, "key", "structure assert", (value) => typeof value === "string", "a string");
     expect(assert, "pattern", "structure assert", (value) => typeof value === "string", "a regex string");
     expect(assert, "keys", "structure assert", isStrings, "an array of strings");
@@ -648,6 +650,8 @@ function parse(path, source, helper = "defineRule", setNames = new Set()) {
     if (node.kind === ts.SyntaxKind.FalseKeyword) return false;
     if (node.kind === ts.SyntaxKind.NullKeyword) return null;
     if (ts.isNumericLiteral(node) && Number.isFinite(Number(node.text))) return Number(node.text);
+    if (ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.MinusToken &&
+        ts.isNumericLiteral(node.operand) && Number.isFinite(Number(node.operand.text))) return -Number(node.operand.text);
     if (ts.isIdentifier(node) && bindings.has(node.text)) return bindings.get(node.text);
     if (ts.isArrayLiteralExpression(node)) {
       const array = node.elements.map(child);

@@ -1,10 +1,13 @@
 //! Static HCL body/attribute adapter. No Terraform evaluation.
 use super::{Document, MAX_DEPTH, MAX_NODES, Node, Type, Value};
 use hcl_edit::Span;
-use hcl_edit::expr::{Expression, ObjectKey, UnaryOperator};
-use hcl_edit::structure::{BlockLabel, Body, Structure};
-use hcl_edit::template::{Element, Template};
+use hcl_edit::expr::{Expression, ObjectKey};
+use hcl_edit::structure::{Block, Body, Structure};
+use hcl_edit::template::Element;
 use std::collections::HashMap;
+
+mod eval;
+
 /// What a body key holds, so an attribute and a block type of the same name
 /// (or one block type with different label counts) is ambiguous.
 #[derive(Clone, Copy, PartialEq)]
@@ -13,7 +16,15 @@ enum Slot {
     Blocks(usize),
 }
 
-struct Tree {
+struct Tree<'a> {
+    terraform: bool,
+    locals: HashMap<String, &'a Expression>,
+    // None marks a local currently being evaluated.
+    resolved: HashMap<String, Option<usize>>,
+    bindings: Vec<(String, usize)>,
+    work: std::cell::Cell<usize>,
+    encoded: std::collections::HashSet<usize>,
+    at: usize,
     nodes: Vec<Node>,
     lines: Vec<usize>,
     wide_columns: Vec<usize>,
@@ -23,7 +34,7 @@ struct Tree {
 
 type Res<T> = Result<T, (usize, String)>;
 
-impl Tree {
+impl Tree<'_> {
     fn push(&mut self, value: Value, span: std::ops::Range<usize>, depth: usize) -> Res<usize> {
         let start = span.start;
         if self.nodes.len() >= MAX_NODES {
@@ -46,6 +57,12 @@ impl Tree {
                     .wide_columns
                     .partition_point(|&offset| offset < self.lines[line - 1]))
             + 1;
+        match &value {
+            Value::Scalar(text, _) => self.charge(text.len())?,
+            Value::Sequence(items) => self.charge(items.len() * 8)?,
+            Value::Mapping(entries) => self.charge(entries.len() * 16)?,
+            _ => {}
+        }
         let last = self.nodes.len();
         self.nodes.push(Node {
             value,
@@ -86,7 +103,13 @@ impl Tree {
     /// with labels `a`, `b` is the item `t.a.b[i]`: one mapping level per
     /// label, then a sequence of bodies in source order, so a repeated block
     /// is another item rather than a duplicate key.
-    fn body(&mut self, body: &Body, span: std::ops::Range<usize>, depth: usize) -> Res<usize> {
+    fn body(
+        &mut self,
+        body: &Body,
+        span: std::ops::Range<usize>,
+        depth: usize,
+        declares_locals: bool,
+    ) -> Res<usize> {
         let map = self.push(Value::Mapping(Vec::new()), span, depth)?;
         let mut slots: HashMap<String, Slot> = HashMap::new();
         for structure in body.iter() {
@@ -98,15 +121,46 @@ impl Tree {
                     if slots.insert(key.clone(), Slot::Attribute).is_some() {
                         return Err((at, format!("duplicate HCL key {key:?}")));
                     }
-                    let value = self.expr(&attr.value, depth + 1)?;
+                    let value = if declares_locals {
+                        self.local(&key, depth + 1)?.expect("declared local")
+                    } else {
+                        self.expr(&attr.value, depth + 1)?
+                    };
                     self.insert(map, key, attr_span, value, depth + 1)?;
                 }
                 Structure::Block(block) => {
-                    let kind = block.ident.as_str().to_string();
-                    let kind_span = block.ident.span().expect("parsed block kind span");
+                    let dynamic = self.terraform
+                        && block.ident.as_str() == "dynamic"
+                        && block.labels.len() == 1;
+                    let (kind, kind_span, labels) = if dynamic {
+                        let label = &block.labels[0];
+                        (
+                            label.as_str().to_owned(),
+                            label.span().expect("block label"),
+                            &block.labels[1..],
+                        )
+                    } else {
+                        (
+                            block.ident.as_str().to_owned(),
+                            block.ident.span().expect("block kind"),
+                            block.labels.as_slice(),
+                        )
+                    };
+                    let generated = if dynamic {
+                        match self.dynamic(block, &kind, depth + 2)? {
+                            Some(items) if items.is_empty() => continue,
+                            items => items,
+                        }
+                    } else {
+                        Some(vec![self.body(
+                            &block.body,
+                            block.span().expect("block span"),
+                            depth + labels.len() + 2,
+                            depth == 0 && kind == "locals" && labels.is_empty(),
+                        )?])
+                    };
                     let at = kind_span.start;
-                    let block_span = block.span().expect("parsed block span");
-                    let slot = Slot::Blocks(block.labels.len());
+                    let slot = Slot::Blocks(labels.len());
                     match slots.get(&kind) {
                         None => {
                             slots.insert(kind.clone(), slot);
@@ -131,7 +185,7 @@ impl Tree {
                     let mut key = kind;
                     let mut key_span = kind_span;
                     let mut level = depth + 1;
-                    for label in &block.labels {
+                    for label in labels {
                         let next = match self.get(parent, &key) {
                             Some(next) => next,
                             None => {
@@ -141,17 +195,9 @@ impl Tree {
                                 next
                             }
                         };
-                        let (text, label_span) = match label {
-                            BlockLabel::Ident(id) => {
-                                (id.as_str().to_string(), id.span().expect("parsed span"))
-                            }
-                            BlockLabel::String(s) => {
-                                (s.value().to_string(), s.span().expect("parsed span"))
-                            }
-                        };
                         parent = next;
-                        key = text;
-                        key_span = label_span;
+                        key = label.as_str().to_owned();
+                        key_span = label.span().expect("parsed label span");
                         level += 1;
                     }
                     let items = match self.get(parent, &key) {
@@ -163,45 +209,100 @@ impl Tree {
                             items
                         }
                     };
-                    let item = self.body(&block.body, block_span, level + 1)?;
-                    let Value::Sequence(list) = &mut self.nodes[items].value else {
-                        unreachable!()
-                    };
-                    list.push(item);
+                    if let Some(generated) = generated {
+                        if let Value::Sequence(list) = &mut self.nodes[items].value {
+                            list.extend(generated);
+                        }
+                    } else {
+                        self.nodes[items].value = Value::Opaque("dynamic block");
+                    }
                 }
             }
         }
         Ok(map)
     }
 
+    /// An unlabelled Terraform dynamic block contributes zero or more
+    /// bodies to the same sequence as its statically authored siblings.
+    fn dynamic(&mut self, block: &Block, kind: &str, depth: usize) -> Res<Option<Vec<usize>>> {
+        let body = &block.body;
+        let mut content = body.get_blocks("content");
+        let (Some(source), Some(inner), None) = (
+            body.get_attribute("for_each"),
+            content.next(),
+            content.next(),
+        ) else {
+            return Ok(None);
+        };
+        if body.get_attribute("labels").is_some() || !inner.labels.is_empty() {
+            return Ok(None);
+        }
+        let iterator = match body.get_attribute("iterator").map(|a| &a.value) {
+            None => kind,
+            Some(Expression::Variable(v)) => v.as_str(),
+            _ => return Ok(None),
+        };
+        let source = self.expr(&source.value, depth)?;
+        let Some(entries) = self.entries(source, depth)? else {
+            return Ok(None);
+        };
+        let span = inner.span().expect("parsed content span");
+        let mut generated = Vec::new();
+        for (key, value) in entries {
+            let binding = self.push(Value::Mapping(vec![]), span.clone(), depth)?;
+            self.insert(binding, "key".into(), span.clone(), key, depth + 1)?;
+            self.insert(binding, "value".into(), span.clone(), value, depth + 1)?;
+            self.charge(iterator.len())?;
+            self.bindings.push((iterator.into(), binding));
+            generated.push(self.body(&inner.body, span.clone(), depth, false)?);
+            self.bindings.pop();
+        }
+        Ok(Some(generated))
+    }
+
     fn expr(&mut self, expr: &Expression, depth: usize) -> Res<usize> {
-        let span = expr.span().expect("parsed expression span");
+        let span = expr
+            .span()
+            .ok_or_else(|| (self.at, "missing HCL expression location".into()))?;
+        self.at = span.start;
+        if depth > MAX_DEPTH {
+            return Err((
+                span.start,
+                format!("the HCL file nests deeper than {MAX_DEPTH} levels"),
+            ));
+        }
+        self.charge(1)?;
         let value = match expr {
             Expression::Null(_) => Value::Scalar("null".into(), Type::Null),
-            Expression::Bool(b) => Value::Scalar(b.value().to_string(), Type::Boolean(*b.value())),
-            Expression::Number(n) => Value::Scalar(n.value().to_string(), Type::Number),
+            Expression::Bool(b) => eval::boolean(*b.value()),
+            Expression::Number(n) if n.value().as_i64().is_some() => {
+                Value::Scalar(n.value().to_string(), Type::Number)
+            }
+            Expression::Number(_) => Value::Opaque("number outside the integer range"),
             Expression::String(s) => Value::Scalar(s.value().to_string(), Type::HclString),
-            Expression::StringTemplate(t) => template_value(t.iter()),
+            // A lone interpolation passes through its type. For a literal
+            // string retain the authored outer template as the finding span.
+            Expression::StringTemplate(t)
+                if t.len() == 1
+                    && let Some(Element::Interpolation(i)) = t.get(0) =>
+            {
+                let id = self.expr(&i.expr, depth + 1)?;
+                match &self.nodes[id].value {
+                    Value::Scalar(s, Type::HclString | Type::String) => {
+                        Value::Scalar(s.clone(), Type::HclString)
+                    }
+                    _ => return Ok(id),
+                }
+            }
+            Expression::StringTemplate(t) => self.template(t, depth + 1)?,
             Expression::HeredocTemplate(h) => {
-                let mut template: Template = h.template.clone();
                 if h.indent().is_some() {
-                    // `<<-` strips the common leading whitespace.
                     let mut copy = (**h).clone();
                     copy.dedent();
-                    template = copy.template;
+                    self.template(&copy.template, depth + 1)?
+                } else {
+                    self.template(&h.template, depth + 1)?
                 }
-                template_value(template.iter())
-            }
-            // `-1` is a unary operator on a number literal in HCL; keep it a
-            // number, since numbers are never compared anyway.
-            Expression::UnaryOp(op)
-                if op.operator.value() == &UnaryOperator::Neg
-                    && matches!(op.expr, Expression::Number(_)) =>
-            {
-                let Expression::Number(n) = &op.expr else {
-                    unreachable!()
-                };
-                Value::Scalar(format!("-{}", n.value()), Type::Number)
             }
             Expression::Array(array) => {
                 let seq = self.push(Value::Sequence(Vec::new()), span, depth)?;
@@ -215,56 +316,48 @@ impl Tree {
                 return Ok(seq);
             }
             Expression::Object(object) => {
-                // hcl-edit rejects identical parsed keys; insert also rejects
-                // duplicates after decoding (e.g. owner and "owner").
-                if object.iter().any(|(key, _)| literal_key(key).is_none()) {
-                    Value::Opaque("object with a computed key")
-                } else {
-                    let map = self.push(Value::Mapping(Vec::new()), span, depth)?;
-                    for (key, value) in object.iter() {
-                        let name = literal_key(key).expect("keys checked above");
-                        let key_span = key.span().expect("parsed object key span");
-                        let value = self.expr(value.expr(), depth + 1)?;
-                        self.insert(map, name, key_span, value, depth + 1)?;
-                    }
-                    return Ok(map);
+                let map = self.push(Value::Mapping(Vec::new()), span, depth)?;
+                for (key, value) in object.iter() {
+                    let name = match key {
+                        ObjectKey::Ident(name) => name.as_str().to_owned(),
+                        ObjectKey::Expression(e) => {
+                            let k = self.expr(e, depth + 1)?;
+                            let Some(name) = self.string(k) else {
+                                // A computed key could replace any other entry.
+                                self.nodes[map].value = Value::Opaque("object with a computed key");
+                                return Ok(map);
+                            };
+                            name.to_owned()
+                        }
+                    };
+                    let key_span = key.span().expect("parsed object key span");
+                    let value = self.expr(value.expr(), depth + 1)?;
+                    self.insert(map, name, key_span, value, depth + 1)?;
+                }
+                return Ok(map);
+            }
+            Expression::Parenthesis(p) => return self.expr(p.inner(), depth + 1),
+            Expression::Variable(name) => {
+                if let Some(id) = self.binding(name.as_str()) {
+                    return Ok(id);
+                }
+                Value::Opaque("variable or keyword")
+            }
+            Expression::Conditional(c) => {
+                let test = self.expr(&c.cond_expr, depth + 1)?;
+                match self.boolean(test) {
+                    Some(true) => return self.expr(&c.true_expr, depth + 1),
+                    Some(false) => return self.expr(&c.false_expr, depth + 1),
+                    None => Value::Opaque("conditional"),
                 }
             }
-            Expression::Parenthesis(_) => Value::Opaque("parenthesized expression"),
-            Expression::Variable(_) => Value::Opaque("variable or keyword"),
-            Expression::Conditional(_) => Value::Opaque("conditional"),
-            // Project the authored argument, keeping its keys, child spans
-            // and limits. Never produce JSON text or invoke a function.
-            Expression::FuncCall(call)
-                if !call.name.is_namespaced()
-                    && call.name.name.as_str() == "jsonencode"
-                    && !call.args.expand_final()
-                    && call.args.len() == 1
-                    && let Some(arg @ (Expression::Object(_) | Expression::Array(_))) =
-                        call.args.get(0) =>
-            {
-                return self.expr(arg, depth);
-            }
-            Expression::FuncCall(_) => Value::Opaque("function call"),
-            Expression::Traversal(_) => Value::Opaque("reference"),
-            Expression::UnaryOp(_) | Expression::BinaryOp(_) => Value::Opaque("operation"),
-            Expression::ForExpr(_) => Value::Opaque("for expression"),
+            Expression::FuncCall(call) => return self.call(call, depth),
+            Expression::Traversal(t) => return self.traverse(t, depth),
+            Expression::UnaryOp(op) => self.unary(op, depth + 1)?,
+            Expression::BinaryOp(op) => self.binary(op, depth + 1)?,
+            Expression::ForExpr(f) => self.comprehension(f, depth + 1)?,
         };
         self.push(value, span, depth)
-    }
-}
-
-fn literal_key(key: &ObjectKey) -> Option<String> {
-    match key {
-        ObjectKey::Ident(name) => Some(name.as_str().into()),
-        ObjectKey::Expression(Expression::String(text)) => Some(text.value().into()),
-        ObjectKey::Expression(Expression::StringTemplate(template)) => {
-            match template_value(template.iter()) {
-                Value::Scalar(text, _) => Some(text),
-                _ => None,
-            }
-        }
-        ObjectKey::Expression(_) => None,
     }
 }
 
@@ -366,38 +459,6 @@ impl PartialString {
     }
 }
 
-fn template_value<'a>(elements: impl Iterator<Item = &'a Element>) -> Value {
-    let mut parts = Vec::new();
-    let mut text = String::new();
-    for element in elements {
-        match element {
-            // The parser has already decoded template escapes.
-            Element::Literal(part) => text.push_str(part.value()),
-            Element::Interpolation(i) => {
-                if i.strip.strip_start() || i.strip.strip_end() {
-                    return Value::Opaque("template with whitespace stripping");
-                }
-                if let Expression::String(s) = &i.expr {
-                    text.push_str(s.value());
-                } else {
-                    parts.push(std::mem::take(&mut text));
-                }
-            }
-            Element::Directive(_) => return Value::Opaque("template directive"),
-        }
-    }
-    if parts.is_empty() {
-        return Value::Scalar(text, Type::HclString);
-    }
-    parts.push(text);
-    // A lone interpolation may even have a non-string type.
-    if parts.iter().all(String::is_empty) {
-        Value::Opaque("interpolated template")
-    } else {
-        Value::Partial(PartialString { parts })
-    }
-}
-
 fn position(content: &str, offset: usize) -> (usize, usize) {
     let before = &content[..offset];
     let line = before.matches('\n').count() + 1;
@@ -405,7 +466,7 @@ fn position(content: &str, offset: usize) -> (usize, usize) {
     (line, column)
 }
 
-pub(super) fn parse(content: &str) -> super::Result<Vec<Document>> {
+pub(super) fn parse(path: &str, content: &str) -> super::Result<Vec<Document>> {
     let body = hcl_edit::parser::parse_body(content).map_err(|err| {
         let at = err.location();
         format!(
@@ -415,7 +476,30 @@ pub(super) fn parse(content: &str) -> super::Result<Vec<Document>> {
             err.message()
         )
     })?;
+    let mut locals = HashMap::new();
+    for block in body.get_blocks("locals").filter(|b| b.labels.is_empty()) {
+        for attr in block.body.attributes() {
+            if locals
+                .insert(attr.key.as_str().to_owned(), &attr.value)
+                .is_some()
+            {
+                let (line, column) =
+                    position(content, attr.key.span().expect("local key span").start);
+                return Err(format!(
+                    "duplicate HCL local {:?} at {line}:{column}",
+                    attr.key.as_str()
+                ));
+            }
+        }
+    }
     let mut tree = Tree {
+        terraform: path.ends_with(".tf"),
+        locals,
+        resolved: HashMap::new(),
+        bindings: Vec::new(),
+        work: std::cell::Cell::new(0),
+        at: 0,
+        encoded: std::collections::HashSet::new(),
         nodes: Vec::new(),
         keys: HashMap::new(),
         lines: std::iter::once(0)
@@ -428,7 +512,7 @@ pub(super) fn parse(content: &str) -> super::Result<Vec<Document>> {
             .collect(),
     };
     let root = tree
-        .body(&body, 0..content.len(), 0)
+        .body(&body, 0..content.len(), 0, false)
         .map_err(|(at, message)| {
             let (line, column) = position(content, at);
             format!("{message} at {line}:{column}")
@@ -438,3 +522,6 @@ pub(super) fn parse(content: &str) -> super::Result<Vec<Document>> {
         root,
     }])
 }
+
+#[cfg(test)]
+mod tests;

@@ -657,10 +657,27 @@ fn schema_sdk_and_evaluator_accept_the_same_rule_fields() {
         "1 fixtures passed\n"
     );
     hcl["structure"]["assert"]["value"] = json!(7);
-    let rejected = policy(&[hcl]);
-    let value: Value = serde_json::from_slice(&rejected).unwrap();
-    assert!(!common::violations(&schema, &value).is_empty());
-    run(cli(&["validate"], &rejected, root), 2);
+    hcl["fixtures"][0]["content"] = json!("enabled = 8");
+    let accepted = policy(&[hcl.clone()]);
+    let value: Value = serde_json::from_slice(&accepted).unwrap();
+    assert!(common::violations(&schema, &value).is_empty());
+    assert_eq!(
+        run(cli(&["test"], &accepted, root), 0),
+        "1 fixtures passed\n"
+    );
+    for (format, number) in [
+        ("hcl", json!(7.5)),
+        ("hcl", json!(9_007_199_254_740_992_i64)),
+        ("json", json!(7)),
+        ("yaml", json!(7)),
+    ] {
+        hcl["structure"]["format"] = json!(format);
+        hcl["structure"]["assert"]["value"] = number;
+        let rejected = policy(&[hcl.clone()]);
+        let value: Value = serde_json::from_slice(&rejected).unwrap();
+        assert!(!common::violations(&schema, &value).is_empty());
+        run(cli(&["validate"], &rejected, root), 2);
+    }
 
     let mut fixture_extra = marker_rule(&["src/**/*.ts"], None);
     fixture_extra["fixtures"][0]["note"] = json!("x");

@@ -281,7 +281,7 @@ fixtures: [
 ],
 ```
 
-Files in a scope that reads text, YAML or JSON need `content`; files in a `from: "path"` scope and other files only need a `path`. `expectFindings` lists every finding as `{ path, line, column }`, ordered by path, then location. A fixture in which a scope matches no file fails, because the check could not judge it either. The baseline `matcher` digest includes the `consistency` block. Releases from before consistency rules reject `kind: "consistency"` (exit 2), and releases from before JSON extracts reject `from: "json"` the same way, so update every evaluator that checks the repository, including the trusted base tools in CI, before you add one.
+Files in a scope that reads text, YAML, HCL or JSON need `content`; files in a `from: "path"` scope and other files only need a `path`. `expectFindings` lists every finding as `{ path, line, column }`, ordered by path, then location. A fixture in which a scope matches no file fails, because the check could not judge it either. The baseline `matcher` digest includes the `consistency` block. Releases from before consistency rules reject `kind: "consistency"` (exit 2), and releases from before JSON extracts reject `from: "json"` the same way, so update every evaluator that checks the repository, including the trusted base tools in CI, before you add one.
 
 ### JSON extracts
 
@@ -297,6 +297,7 @@ Every extract gives text, and consistency compares text byte for byte. The cross
 | --- | --- |
 | Regex over text, `from: "path"` | The capture, trimmed; an empty capture is dropped. |
 | `from: "yaml"` | A scalar's text after unquoting, trimmed. YAML scalars are untyped here, so `true`, `"true"` and `'true'` are all the text `true`. |
+| `from: "hcl"` | [Static HCL](#compare-hcl-files) keys or complete string values. |
 | `from: "json"`, `take: "key"` | Each member key, decoded (`"sea\u0072ch"` is `search`), not trimmed. |
 | `from: "json"`, `take: "value"` | Each selected JSON string, decoded, not trimmed. |
 
@@ -613,7 +614,10 @@ when a file legitimately has no qualifying entries.
 
 ### Static HCL
 
-Set `structure.format: "hcl"` and scope the rule to `.tf` files. A body maps
+Set `structure.format: "hcl"` and scope the rule to `.tf`, `.tfvars` or
+`.hcl` files. The [cookbook](../cookbook/#check-a-terraform-policy-built-from-locals)
+has runnable rules for IAM policies, listener ports and Terraform inputs.
+A body maps
 attribute names to values. A block of type `resource` with labels
 `storage_bucket` and `logs` is selected at
 `resource → storage_bucket → logs → each sequence`. The sequence holds all
@@ -621,15 +625,50 @@ matching blocks in authored order, even when labels repeat. A key-presence
 assertion on a selected block checks that block, not comments, siblings, or
 nested blocks.
 
-Rulecheck compares strings, booleans and null by type. It reads literal
-arrays, objects, quoted strings and heredocs. Numeric comparisons are
-unsupported. Object keys can be identifiers or static strings. Computed keys
-make the object opaque. Duplicate decoded keys, duplicate attributes and
+Rulecheck compares strings, booleans, integers and null by type. Numeric
+values in `equals`, `not-equals`, `contains` and `where` must be safe
+integers between −9007199254740991 and 9007199254740991. For example,
+`443` differs from `"443"`. Object keys can be identifiers or expressions
+that resolve to a string. An unresolved key makes the object opaque. Duplicate decoded keys, duplicate attributes and
 ambiguous block and attribute names are errors.
+
+#### Evaluate source expressions
+
+Rulecheck reads one file at a time. A `local.name` reference can use a
+declaration anywhere in an unlabelled `locals` block in that file, including
+a later declaration. A selected literal retains its source location through
+references, indexing and collection operations. A computed result points
+at its expression.
+
+```hcl
+locals {
+  services = { api = 443, internal = 8080 }
+  public   = [for name, port in local.services : name if port == 443]
+}
+output "public_services" {
+  value = join(",", local.public)
+}
+```
+
+The path `output → public_services → each sequence → value` selects `"api"`.
+
+| Expression | Static behavior |
+| --- | --- |
+| References and collections | Read attribute and index steps, splats, tuples, objects, filtered `for` expressions and grouped object results. Object iteration follows key order. |
+| Conditions and operators | Select a branch when the condition is known. Support parentheses, boolean logic, scalar equality, integer comparisons and checked signed 64-bit arithmetic. Overflow, division by zero and fractional results stay unknown. |
+| Templates | A single interpolation preserves its type. Mixed templates interpolate known scalars and evaluate `%{ if }` and `%{ for }` directives with known inputs in quoted strings and heredocs. Whitespace strip markers apply only to adjacent literal text. |
+| Terraform `dynamic` blocks | In `.tf` files, expand unlabelled content for a known list or map. The iterator exposes `.key` and `.value`, including with a custom `iterator`. The resulting blocks share the ordinary block path. |
+| Collection functions | `concat`, `merge`, `lookup`, `keys`, `values`, `length`, `contains`, `flatten`, `reverse`, `sort`, `distinct` and `compact`. Sorting, deduplication and compaction use strings. |
+| String functions | `join`, `split` with a nonempty separator, `trimspace`, `trimprefix`, `trimsuffix`, `startswith`, `endswith`, `strcontains` and scalar `tostring`. Case conversion with `upper` and `lower` is limited to ASCII, as is string `length` without CRLF. |
+
+Rulecheck applies these operations to authored values. It does not infer
+provider types or apply Terraform's implicit type conversions. Expansion
+shares the file's 128-level depth and 200,000-node limits, with a separate
+work limit for repeated operations and generated data.
 
 #### Inspect a `jsonencode()` argument
 
-For a call to `jsonencode` with one literal object or array, paths see the
+For a call to `jsonencode` with one statically known object or array, paths see the
 argument as a mapping or sequence. The matcher never serializes it to JSON.
 For example, this rule fragment checks scalar actions in a top-level
 `policy` attribute.
@@ -659,7 +698,7 @@ policy = jsonencode({
 The finding points to the first `"*"` in the Terraform source. The rule
 doesn't read `Resource`, and the filter skips the second statement. For a
 list of actions, add `{ each: "sequence" }` after the `Action` step.
-Namespaced calls, argument expansion, other functions and calls such as
+Namespaced calls, argument expansion, unsupported functions and calls such as
 `jsonencode(var.policy)` stay opaque.
 
 #### Compare partially known strings
@@ -681,10 +720,20 @@ empty one. The same comparisons apply in `where` filters.
 
 A direct presence check can see an opaque attribute. When a path, filter
 or assertion needs an unresolved value, `check` exits 2 with its location.
-References, conditionals, template directives and whitespace stripping
-markers stay opaque. Rulecheck never runs Terraform or reads referenced
-files. HCL consistency extraction and `.tf.json` are outside this adapter.
-Use the JSON format for strict JSON files.
+Unresolved inputs include cyclic or external references, variable defaults
+that might be overridden, provider results, unknown loop bounds and generated
+block labels. Rulecheck never
+runs Terraform, reads external files through expressions or fetches modules.
+Use the JSON format for `.tf.json` files when checking their JSON structure.
+
+#### Compare HCL files
+
+A consistency rule can use `extract: { from: "hcl", path, take: "key" }`
+to collect selected mapping keys. Use `take: "value"` for complete string
+values. Partial strings, unresolved values, nonstrings, empty strings and
+strings with surrounding whitespace cannot be taken as values. A missing
+path contributes nothing. The [Terraform input example](../cookbook/#find-undeclared-terraform-inputs)
+compares names across files without merging the files into one evaluation context.
 
 ### Relative TypeScript imports
 

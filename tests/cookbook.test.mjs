@@ -133,6 +133,22 @@ const recipes = {
     "config/template.yml": "services:\n  api:\n    database-url: postgres://CHANGE_ME@db/api\n",
   }, { "deploy/prod.yml": "services:\n  api:\n    database-url: \"postgres://CHANGE_ME@db/api\"\n" },
   "deploy/prod.yml:3:31: [config/no-placeholder-url] Set database-url to the service's real connection string."),
+  "consistency-hcl": recipe({
+    "infra/variables.tf": 'variable "region" { type = string }\n',
+    "infra/prod.tfvars": 'region = "eu-west-1"\n',
+  }, { "infra/prod.tfvars": 'regoin = "eu-west-1"\n' },
+  'infra/prod.tfvars:1:1: [infra/declared-inputs] "regoin" is in supplied but not in declared. Correct the input name or declare the variable.'),
+  "structured-hcl-policy": recipe({
+    "infra/role.tf": 'resource "aws_iam_role_policy" "logs" {\n  policy = jsonencode({ Statement = [{ Effect = "Allow", Action = ["s3:GetObject"] }] })\n}\n',
+  }, {
+    "infra/role.tf": 'locals { actions = ["*"] }\nresource "aws_iam_role_policy" "logs" {\n  policy = jsonencode({ Statement = [{ Effect = "Allow", Action = local.actions, Resource = var.arn }] })\n}\n',
+  }, "infra/role.tf:1:21: [infra/no-wildcard-action] List the actions this role needs."),
+  "structured-hcl-port": recipe({
+    "infra/service.hcl": "listeners = [{ public = true, port = 400 + 43 }]\n",
+    "infra/prod.tfvars": "listeners = [{ public = false, port = 80 }]\n",
+  }, {
+    "infra/prod.tfvars": "listeners = [{ public = true, port = 80 }]\n",
+  }, "infra/prod.tfvars:1:38: [infra/public-port] Set the public listener port to 443."),
   "structured-json": recipe({
     "packages/ui/package.json": "{\n  \"name\": \"@acme/ui\",\n  \"private\": true\n}\n",
     "package.json": "{ \"private\": \"no\" }\n",

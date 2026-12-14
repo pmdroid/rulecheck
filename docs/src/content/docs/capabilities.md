@@ -129,7 +129,7 @@ The two infrastructure examples in the matrix exercise text rules. For
 Terraform files, [structured HCL rules](../authoring/#static-hcl) can check
 `acl` attributes without matching comments and require `version` on each
 individual module block. They can also inspect literal objects and arrays
-inside `jsonencode()` and use the fixed parts of interpolated strings.
+inside `jsonencode()`, resolve same-file locals and use the fixed parts of interpolated strings.
 A rule that needs the value of `var.bucket_acl` exits 2. Rulecheck never
 runs Terraform or reads variable files.
 
@@ -248,6 +248,7 @@ This continues the [PAS-2765](https://linear.app/kyku/issue/PAS-2765/rethink-and
 | `syntax-counted` | reuse a selector for another node and count its findings | `tests/syntax.rs` | keep; merged `syntax-reuse`, so one rule shows the shared `inside` value and `matches: "all"` |
 | `structured-yaml`, `structured-yaml-value`, `structured-yaml-steps` | `has-key` per entry, `not-equals`, `where` + `has-path` | `tests/structured.rs` | keep: three operations |
 | `structured-yaml-placeholder` | `not-matches` on a value | `tests/structured_not_matches.rs` | keep |
+| `structured-hcl-policy`, `structured-hcl-port`, `consistency-hcl` | follow local IAM actions, compare typed ports and check module input names | `tests/hcl.rs` | keep all three to cover structured and consistency rules |
 | `structured-json`, `structured-json-present` | a typed JSON value that must be present | `tests/structured_json.rs` | keep both files; one cookbook section shows both, since the intent takes both rules |
 | `consistency-same-values`, `consistency-subset`, `consistency-path-exists` | the three consistency forms | | keep |
 | `tags` | tag coverage | `tests/tags.rs` | keep |

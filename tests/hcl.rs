@@ -311,7 +311,7 @@ export default defineRule({{
         r#""$${var.literal}""#,
         0,
     );
-    check(no_star, r#""x${~var.action}""#, 2);
+    check(no_star, r#""x${~var.action}""#, 0);
     check(no_star, r#""%{ if var.ok }a%{ endif }""#, 2);
     check(no_star, "var.action", 2);
     let equals = r#"kind: "equals", value: "abc""#;
@@ -365,4 +365,104 @@ export default defineRule({{
         r#"jsonencode(["s3:${var.action}", "iam:GetRole"])"#,
         1,
     );
+}
+
+#[test]
+fn hcl_recipes_match_schema_fixtures_and_exact_commits() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git(root, &["init", "-q"]);
+    fs::create_dir_all(root.join(".rulecheck/rules")).unwrap();
+    fs::create_dir_all(root.join("infra")).unwrap();
+    for name in [
+        "structured-hcl-policy",
+        "structured-hcl-port",
+        "consistency-hcl",
+    ] {
+        let file = format!("{name}.rule.ts");
+        fs::copy(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("docs/examples/rules")
+                .join(&file),
+            root.join(".rulecheck/rules").join(&file),
+        )
+        .unwrap();
+    }
+    fs::write(
+        root.join("infra/main.tf"),
+        r#"variable "listeners" { type = list(any) }
+locals { actions = ["*"] }
+resource "aws_iam_role_policy" "logs" {
+  policy = jsonencode({
+    Statement = [for a in local.actions : { Effect = "Allow", Action = [a], Resource = var.target }]
+  })
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("infra/prod.tfvars"),
+        "listeners = [{ public = true, port = 80 }]\nextra = 1\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("infra/server.hcl"),
+        "listeners = [{ public = !false, port = 400 + 43 }]\n",
+    )
+    .unwrap();
+    let head = commit(root);
+    check_policy(root);
+    cli(root, &["test", "--strict-fixtures"], 0);
+    let inspect = |args: &[&str]| -> Value {
+        let args = [
+            vec!["check", "--format", "json", "--all-matches"],
+            args.to_vec(),
+        ]
+        .concat();
+        serde_json::from_slice(&cli(root, &args, 1).stdout).unwrap()
+    };
+    let report = inspect(&[]);
+    assert_eq!(
+        report["findings"],
+        inspect(&["--commit", &head])["findings"]
+    );
+    let hits = report["findings"].as_array().unwrap();
+    assert_eq!(hits.len(), 3, "{report}");
+    for (hit, (rule, line, col)) in hits.iter().zip([
+        ("infra/no-wildcard-action", 2, 21),
+        ("infra/public-port", 1, 38),
+        ("infra/declared-inputs", 2, 1),
+    ]) {
+        assert_eq!(hit["ruleId"], rule);
+        assert_eq!(hit["line"], line);
+        assert_eq!(hit["column"], col);
+    }
+}
+
+#[test]
+fn signed_integer_rules_keep_hcl_types_and_reject_unsafe_values() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git(root, &["init", "-q"]);
+    fs::create_dir_all(root.join(".rulecheck/rules")).unwrap();
+    let rule = r#"import { defineRule } from "@pmdroid/rulecheck";
+export default defineRule({
+  id: "config/priority", kind: "structured", paths: ["*.hcl"],
+  structure: { format: "hcl", path: [{key:"items"},{each:"sequence",where:{key:"group",equals:2}},{key:"priority"}],
+    assert: {kind:"equals",value:-1} },
+  remediation: "Set the priority.",
+  fixtures: [
+    {path:"test.hcl",content:'items = [{ group = 2, priority = 0 - 1 }]',expect:null},
+    {path:"test.hcl",content:'items = [{ group = 2, priority = "-1" }]',expect:{line:1,column:34}},
+  ],
+});"#;
+    let path = root.join(".rulecheck/rules/priority.rule.ts");
+    fs::write(&path, rule).unwrap();
+    check_policy(root);
+    cli(root, &["test", "--strict-fixtures"], 0);
+    for invalid in ["9007199254740992", "1.5"] {
+        fs::write(&path, rule.replace("value:-1", &format!("value:{invalid}"))).unwrap();
+        let result = cli(root, &["validate"], 2);
+        assert!(String::from_utf8_lossy(&result.stderr).contains("safe integer"));
+    }
 }

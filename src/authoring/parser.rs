@@ -51,6 +51,13 @@ impl Reader<'_> {
             Expression::NumericLiteral(n) if n.value.is_finite() => {
                 self.output.push_str(&n.value.to_string())
             }
+            Expression::UnaryExpression(u)
+                if u.operator.as_str() == "-"
+                    && let Expression::NumericLiteral(n) = &u.argument
+                    && n.value.is_finite() =>
+            {
+                self.output.push_str(&(-n.value).to_string())
+            }
             Expression::Identifier(id) => {
                 let range = self.bindings.get(id.name.as_str()).ok_or_else(|| {
                     self.error(
