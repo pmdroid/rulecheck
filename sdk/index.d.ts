@@ -210,7 +210,11 @@ export interface JsonStructure {
 /** A structured rule's format, path and assertion. */
 export type Structure = YamlStructure | JsonStructure | HclStructure;
 
-/** Reads static .tf blocks and literal attributes without evaluating expressions. */
+/**
+ * Reads static .tf blocks and attributes. Paths through jsonencode({ ... }) and
+ * jsonencode([ ... ]) see the original object or array. Fixed template text can
+ * settle comparisons. A check that still needs an unknown value exits 2.
+ */
 export interface HclStructure {
   format: "hcl";
   path: readonly JsonStructurePathSegment[];

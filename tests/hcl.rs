@@ -188,3 +188,181 @@ export default defineRule({
         }
     }
 }
+
+#[test]
+fn selects_jsonencode_fields_with_original_locations_and_unknown_siblings() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git(root, &["init", "-q"]);
+    fs::create_dir_all(root.join(".rulecheck/rules")).unwrap();
+    fs::write(
+        root.join(".rulecheck/rules/policy.rule.ts"),
+        include_str!("fixtures/hcl/policy.rule.ts"),
+    )
+    .unwrap();
+    let path = root.join("main.tf");
+    let input = r#"policy = jsonencode({
+  Statement = [
+    { Effect = "Allow", Action = "*", Resource = var.target },
+    { Effect = "Deny", Action = var.action },
+    { Effect = "Other${var.suffix}", Action = var.action },
+    { Effect = "Allow", Sid = "café", Action = "*", Resource = merge(var.a, var.b) },
+  ]
+})
+"#;
+    fs::write(&path, input).unwrap();
+    let head = commit(root);
+    check_policy(root);
+    cli(root, &["test", "--strict-fixtures"], 0);
+    for args in [vec![], vec!["--commit", &head]] {
+        let args = [vec!["check", "--all-matches", "--format", "json"], args].concat();
+        let report: Value = serde_json::from_slice(&cli(root, &args, 1).stdout).unwrap();
+        let hits = report["findings"].as_array().unwrap();
+        assert_eq!(hits.len(), 2);
+        for (hit, line) in hits.iter().zip([3, 6]) {
+            let (before, _) = input
+                .lines()
+                .nth(line - 1)
+                .unwrap()
+                .split_once("\"*\"")
+                .unwrap();
+            assert_eq!(hit["line"], line);
+            assert_eq!(hit["column"], before.chars().count() + 1);
+            let start = hit["byteStart"].as_u64().unwrap() as usize;
+            let end = hit["byteEnd"].as_u64().unwrap() as usize;
+            assert_eq!(&input[start..end], r#""*""#);
+        }
+    }
+    for (expr, reason) in [
+        ("jsonencode()", "function call"),
+        ("jsonencode(var.policy)", "function call"),
+        ("jsonencode(\"{}\")", "function call"),
+        ("jsonencode({}, {})", "function call"),
+        ("jsonencode([{}]...)", "function call"),
+        ("provider::test::jsonencode({})", "function call"),
+        ("other({})", "function call"),
+        ("jsonencode({(var.key) = 1})", "computed key"),
+        ("jsonencode({Statement = var.items})", "reference"),
+        (
+            r#"jsonencode({Statement = [{Effect = "Allow", Action = var.action}]})"#,
+            "reference",
+        ),
+        (
+            r#"jsonencode({Statement = [{Effect = "A${var.rest}", Action = "*"}]})"#,
+            "interpolated template",
+        ),
+        ("jsonencode({a = 1, \"a\" = 2})", "duplicate HCL key"),
+    ] {
+        fs::write(&path, format!("policy = {expr}\n")).unwrap();
+        let report = cli(root, &["check", "--format", "json"], 2);
+        let json = String::from_utf8(report.stdout).unwrap();
+        assert!(json.contains(reason), "{expr}: {json}");
+    }
+}
+
+#[test]
+fn partial_values_only_settle_decidable_assertions() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git(root, &["init", "-q"]);
+    fs::create_dir_all(root.join(".rulecheck/rules")).unwrap();
+    let check = |assertion: &str, expr: &str, code| {
+        let rule = format!(
+            r#"
+import {{ defineRule }} from "@pmdroid/rulecheck";
+export default defineRule({{
+  id: "config/value", kind: "structured", paths: ["*.tf"],
+  structure: {{ format: "hcl", path: [{{ key: "value" }}], assert: {{ {assertion} }} }},
+  remediation: "Check the value.",
+  fixtures: [{{ path: "main.tf", content: "other = true", expect: null }}],
+}});
+"#
+        );
+        fs::write(root.join(".rulecheck/rules/value.rule.ts"), rule).unwrap();
+        fs::write(root.join("main.tf"), format!("value = {expr}\n")).unwrap();
+        git(root, &["add", "-A"]);
+        let output = cli(root, &["check", "--format", "json"], code);
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        if code == 2 {
+            assert!(
+                report["diagnostics"][0]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("static value"),
+                "{expr}: {report}"
+            );
+        } else if code == 1 {
+            let hit = &report["findings"][0];
+            assert_eq!(hit["line"], 1);
+            if expr.starts_with('"') {
+                assert_eq!(hit["column"], 9, "{expr}: {report}");
+                assert_eq!(hit["byteEnd"], 8 + expr.len(), "{expr}: {report}");
+            }
+        }
+    };
+    let no_star = r#"kind: "not-equals", value: "*""#;
+    check(no_star, r#""arn:aws:s3:::${var.bucket}/*""#, 0);
+    check(no_star, r#""*${var.suffix}*""#, 0);
+    check(no_star, r#""*${var.suffix}""#, 2);
+    check(no_star, r#""${var.action}""#, 2);
+    check(no_star, r#""${"*"}""#, 1);
+    check(
+        r#"kind: "equals", value: "${var.literal}""#,
+        r#""$${var.literal}""#,
+        0,
+    );
+    check(no_star, r#""x${~var.action}""#, 2);
+    check(no_star, r#""%{ if var.ok }a%{ endif }""#, 2);
+    check(no_star, "var.action", 2);
+    let equals = r#"kind: "equals", value: "abc""#;
+    check(equals, r#""a${var.x}b${var.y}c""#, 2);
+    check(equals, r#""a${var.x}bc${var.y}c""#, 1);
+    check(equals, r#""${var.x}c${var.y}b${var.z}""#, 1);
+    let prefix = r#"kind: "matches", pattern: "^arn:""#;
+    check(prefix, r#""arn:${var.partition}:iam""#, 0);
+    check(prefix, r#""wrong:${var.partition}""#, 1);
+    check(prefix, r#""ar${var.rest}""#, 2);
+    check(prefix, "<<-EOT\n    arn:${var.partition}:iam\n    EOT", 0);
+    let suffix = r#"kind: "not-matches", pattern: "/ReadOnlyAccess$""#;
+    check(
+        suffix,
+        r#""arn:${var.partition}:iam::aws:policy/ReadOnlyAccess""#,
+        1,
+    );
+    check(suffix, r#""arn:${var.partition}:iam::aws:policy/Other""#, 0);
+    check(suffix, r#""arn:${var.name}""#, 2);
+    check(
+        r#"kind: "matches", pattern: "^a.*z$""#,
+        r#""a${var.x}z""#,
+        2,
+    );
+    let exact_star = r#"kind: "not-matches", pattern: "^\\*$""#;
+    check(exact_star, r#""arn:${var.bucket}/*""#, 0);
+    check(exact_star, r#""*${var.suffix}""#, 2);
+    let fragment = r#"kind: "matches", pattern: "iam""#;
+    check(fragment, r#""${var.prefix}:iam:${var.suffix}""#, 0);
+    check(fragment, r#""arn:${var.iam}""#, 2);
+    check(
+        r#"kind: "contains", value: true"#,
+        r#"jsonencode(["true", var.flag, true])"#,
+        0,
+    );
+    check(
+        r#"kind: "contains", value: null"#,
+        r#"jsonencode(["null", "x${var.name}"])"#,
+        1,
+    );
+    let contains = r#"kind: "contains", value: "*""#;
+    check(contains, r#"jsonencode([var.action, "*"])"#, 0);
+    check(contains, r#"jsonencode(["*", var.action])"#, 0);
+    check(
+        contains,
+        r#"jsonencode(["s3:${var.action}", var.other])"#,
+        2,
+    );
+    check(
+        contains,
+        r#"jsonencode(["s3:${var.action}", "iam:GetRole"])"#,
+        1,
+    );
+}

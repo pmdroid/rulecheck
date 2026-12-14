@@ -218,8 +218,11 @@ enum Expected {
 impl Expected {
     /// Whether a node is a scalar equal to this value. A YAML scalar has only
     /// text; a JSON scalar must also have the same type.
-    fn test(&self, node: &Node) -> bool {
-        match (&node.value, self) {
+    /// None means that the value could still match at runtime.
+    fn test(&self, node: &Node) -> Option<bool> {
+        Some(match (&node.value, self) {
+            (Value::Opaque(_), _) => return None,
+            (Value::Partial(parts), Self::Text(want)) => return parts.equals(want),
             (
                 Value::Scalar(text, Type::Plain | Type::String | Type::HclString),
                 Self::Text(want),
@@ -227,21 +230,39 @@ impl Expected {
             (Value::Scalar(_, Type::Boolean(value)), Self::Boolean(want)) => value == want,
             (Value::Scalar(_, Type::Null), Self::Null) => true,
             _ => false,
-        }
+        })
+    }
+}
+
+/// Complete strings always use the compiled regex. On a partial HCL
+/// string only a literal with optional anchors can be tested.
+struct Pattern {
+    regex: Regex,
+    literal: Option<hcl::LiteralPattern>,
+}
+
+impl Pattern {
+    fn compile(pattern: &str, format: Format, what: &str) -> Result<Self> {
+        let regex = regex(pattern, what)?;
+        let literal = match format {
+            Format::Hcl => hcl::LiteralPattern::parse(pattern),
+            _ => None,
+        };
+        Ok(Self { regex, literal })
     }
 }
 
 /// A scalar test, compiled when the policy loads.
 enum Text {
     Equals(Expected),
-    Matches(Regex),
+    Matches(Pattern),
 }
 
 impl Text {
-    fn test(&self, node: &Node) -> bool {
+    fn test(&self, node: &Node) -> Result<bool> {
         match self {
-            Self::Equals(value) => value.test(node),
-            Self::Matches(regex) => text(node).is_some_and(|text| regex.is_match(text)),
+            Self::Equals(value) => value.test(node).ok_or_else(|| node.unknown()),
+            Self::Matches(pattern) => node.matches(pattern),
         }
     }
 }
@@ -270,8 +291,8 @@ enum Check {
     NotEquals(Expected),
     HasKey(String),
     HasPath(Vec<Step>),
-    Matches(Regex),
-    NotMatches(Regex),
+    Matches(Pattern),
+    NotMatches(Pattern),
     ExactKeys(HashSet<String>),
     Contains(Expected),
 }
@@ -344,9 +365,11 @@ fn steps(path: Vec<Segment>, format: Format, what: &str) -> Result<Vec<Step>> {
                     (Some(value), None) => {
                         Text::Equals(expected(value, format, &format!("{what} where equals"))?)
                     }
-                    (None, Some(pattern)) => {
-                        Text::Matches(regex(&pattern, &format!("{what} where matches"))?)
-                    }
+                    (None, Some(pattern)) => Text::Matches(Pattern::compile(
+                        &pattern,
+                        format,
+                        &format!("{what} where matches"),
+                    )?),
                     _ => {
                         return Err(format!(
                             "a {what} where filter has exactly one of equals or matches"
@@ -436,12 +459,16 @@ impl Structure {
             Assert::Contains { value: v } => Check::Contains(value(v)?),
             Assert::HasKey { key: k } => Check::HasKey(key(k)?),
             Assert::HasPath { path } => Check::HasPath(relative_steps(path, format, "has-path")?),
-            Assert::Matches { pattern } => {
-                Check::Matches(regex(&pattern, "structure assert pattern")?)
-            }
-            Assert::NotMatches { pattern } => {
-                Check::NotMatches(regex(&pattern, "structure assert pattern")?)
-            }
+            Assert::Matches { pattern } => Check::Matches(Pattern::compile(
+                &pattern,
+                format,
+                "structure assert pattern",
+            )?),
+            Assert::NotMatches { pattern } => Check::NotMatches(Pattern::compile(
+                &pattern,
+                format,
+                "structure assert pattern",
+            )?),
             Assert::ExactKeys { keys } => {
                 if keys.is_empty() || keys.len() > MAX_KEYS {
                     return Err(format!(
@@ -649,6 +676,7 @@ enum Value {
     /// A YAML alias and the node its anchor names, earlier in the same
     /// document. The anchored node is shared, never copied.
     Alias(usize),
+    Partial(hcl::PartialString),
     Opaque(&'static str),
 }
 
@@ -667,12 +695,33 @@ struct Node {
 }
 
 impl Node {
+    fn unknown(&self) -> String {
+        let kind = match self.value {
+            Value::Opaque(kind) => kind,
+            Value::Partial(_) => "interpolated template",
+            _ => unreachable!("only HCL expressions can be unknown"),
+        };
+        format!(
+            "unsupported HCL {kind} at {}:{}; the rule needs a static value",
+            self.line, self.column
+        )
+    }
+
+    fn matches(&self, pattern: &Pattern) -> Result<bool> {
+        match &self.value {
+            Value::Partial(parts) => pattern
+                .literal
+                .as_ref()
+                .and_then(|literal| parts.matches(literal))
+                .ok_or_else(|| self.unknown()),
+            Value::Opaque(_) => Err(self.unknown()),
+            _ => Ok(text(self).is_some_and(|text| pattern.regex.is_match(text))),
+        }
+    }
+
     fn judgeable(&self) -> Result<()> {
-        if let Value::Opaque(kind) = self.value {
-            return Err(format!(
-                "unsupported HCL {kind} at {}:{}; the rule needs a static value",
-                self.line, self.column
-            ));
+        if let Value::Opaque(_) = self.value {
+            return Err(self.unknown());
         }
         Ok(())
     }
@@ -891,8 +940,7 @@ impl<'a> Walk<'a> {
         };
         let (value, _) = self.enter(v, trail)?;
         let value = &nodes[value];
-        value.judgeable()?;
-        Ok(matches!(value.value, Value::Scalar(..)) && test.test(value))
+        test.test(value)
     }
 
     /// Whether the key and index steps of `path` all find a node from a
@@ -1038,7 +1086,7 @@ impl StructuredMatcher {
             end: nodes[index].end,
         };
         // Each logical selection is evaluated on its own, in its context.
-        for selected in &current {
+        'selection: for selected in &current {
             let node = &nodes[selected.node];
             if !matches!(&self.check, Check::Present | Check::Absent) {
                 node.judgeable()?;
@@ -1052,28 +1100,33 @@ impl StructuredMatcher {
                     spans.insert(span(selected.at));
                 }
                 (Check::Equals(value), _) => {
-                    if !value.test(node) {
+                    if !value.test(node).ok_or_else(|| node.unknown())? {
                         spans.insert(span(selected.node));
                     }
                 }
                 (Check::NotEquals(value), _) => {
-                    if value.test(node) {
+                    if value.test(node).ok_or_else(|| node.unknown())? {
                         spans.insert(span(selected.node));
                     }
                 }
-                (Check::Matches(regex), _) => {
-                    if !text(node).is_some_and(|text| regex.is_match(text)) {
+                (Check::Matches(pattern), _) => {
+                    if !node.matches(pattern)? {
                         spans.insert(span(selected.node));
                     }
                 }
                 // A string-like scalar reports its first match; a JSON number,
                 // boolean or null has no text to match, and a mapping or a
                 // sequence is the wrong kind.
-                (Check::NotMatches(regex), Value::Scalar(..)) => {
+                (Check::NotMatches(pattern), Value::Scalar(..)) => {
                     if let Some(text) = text(node)
-                        && let Some(found) = regex.find(text)
+                        && let Some(found) = pattern.regex.find(text)
                     {
                         spans.insert(locate(content, node, text, found.start(), found.end()));
+                    }
+                }
+                (Check::NotMatches(pattern), Value::Partial(_)) => {
+                    if node.matches(pattern)? {
+                        spans.insert(span(selected.node));
                     }
                 }
                 (Check::NotMatches(_), _) => {
@@ -1110,18 +1163,21 @@ impl StructuredMatcher {
                 }
                 (Check::Contains(value), Value::Sequence(items)) => {
                     walk.read(items.len())?;
-                    let mut found = false;
+                    // A known match settles contains even if an earlier
+                    // item is unknown. Walk and alias errors still propagate.
+                    let mut unknown = None;
                     for &item in items {
                         let (item, _) = walk.enter(item, &selected.trail)?;
-                        nodes[item].judgeable()?;
-                        if value.test(&nodes[item]) {
-                            found = true;
-                            break;
+                        match value.test(&nodes[item]) {
+                            Some(true) => continue 'selection,
+                            None if unknown.is_none() => unknown = Some(item),
+                            _ => {}
                         }
                     }
-                    if !found {
-                        spans.insert(span(selected.at));
+                    if let Some(item) = unknown {
+                        return Err(nodes[item].unknown());
                     }
+                    spans.insert(span(selected.at));
                 }
                 (Check::HasKey(_) | Check::ExactKeys(_) | Check::Contains(_), _) => {
                     spans.insert(span(selected.at));
@@ -1214,7 +1270,7 @@ fn descend(walk: &mut Walk, starts: &[Selected], key: &str) -> Result<Vec<Select
                     stack.extend(children.into_iter().rev());
                 }
                 Value::Opaque(_) => node.judgeable()?,
-                Value::Scalar(..) | Value::Alias(_) => {}
+                Value::Scalar(..) | Value::Partial(_) | Value::Alias(_) => {}
             }
         }
     }

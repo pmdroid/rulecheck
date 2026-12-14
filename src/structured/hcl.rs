@@ -181,10 +181,7 @@ impl Tree {
             Expression::Bool(b) => Value::Scalar(b.value().to_string(), Type::Boolean(*b.value())),
             Expression::Number(n) => Value::Scalar(n.value().to_string(), Type::Number),
             Expression::String(s) => Value::Scalar(s.value().to_string(), Type::HclString),
-            Expression::StringTemplate(t) => match literal(t.iter()) {
-                Some(text) => Value::Scalar(text, Type::HclString),
-                None => Value::Opaque(template_kind(t.iter())),
-            },
+            Expression::StringTemplate(t) => template_value(t.iter()),
             Expression::HeredocTemplate(h) => {
                 let mut template: Template = h.template.clone();
                 if h.indent().is_some() {
@@ -193,10 +190,7 @@ impl Tree {
                     copy.dedent();
                     template = copy.template;
                 }
-                match literal(template.iter()) {
-                    Some(text) => Value::Scalar(text, Type::HclString),
-                    None => Value::Opaque(template_kind(template.iter())),
-                }
+                template_value(template.iter())
             }
             // `-1` is a unary operator on a number literal in HCL; keep it a
             // number, since numbers are never compared anyway.
@@ -239,6 +233,18 @@ impl Tree {
             Expression::Parenthesis(_) => Value::Opaque("parenthesized expression"),
             Expression::Variable(_) => Value::Opaque("variable or keyword"),
             Expression::Conditional(_) => Value::Opaque("conditional"),
+            // Project the authored argument, keeping its keys, child spans
+            // and limits. Never produce JSON text or invoke a function.
+            Expression::FuncCall(call)
+                if !call.name.is_namespaced()
+                    && call.name.name.as_str() == "jsonencode"
+                    && !call.args.expand_final()
+                    && call.args.len() == 1
+                    && let Some(arg @ (Expression::Object(_) | Expression::Array(_))) =
+                        call.args.get(0) =>
+            {
+                return self.expr(arg, depth);
+            }
             Expression::FuncCall(_) => Value::Opaque("function call"),
             Expression::Traversal(_) => Value::Opaque("reference"),
             Expression::UnaryOp(_) | Expression::BinaryOp(_) => Value::Opaque("operation"),
@@ -252,30 +258,143 @@ fn literal_key(key: &ObjectKey) -> Option<String> {
     match key {
         ObjectKey::Ident(name) => Some(name.as_str().into()),
         ObjectKey::Expression(Expression::String(text)) => Some(text.value().into()),
-        ObjectKey::Expression(Expression::StringTemplate(template)) => literal(template.iter()),
+        ObjectKey::Expression(Expression::StringTemplate(template)) => {
+            match template_value(template.iter()) {
+                Value::Scalar(text, _) => Some(text),
+                _ => None,
+            }
+        }
         ObjectKey::Expression(_) => None,
     }
 }
 
-/// The text of a template made only of literal parts; `$${` and `%%{`
-/// escapes are already decoded by the parser.
-fn literal<'a>(mut elements: impl Iterator<Item = &'a Element>) -> Option<String> {
-    let mut text = String::new();
-    elements.try_for_each(|element| match element {
-        Element::Literal(part) => {
-            text.push_str(part.value());
-            Some(())
-        }
-        _ => None,
-    })?;
-    Some(text)
+/// Inspect the parsed regex so escapes, classes and inline flags cannot
+/// be mistaken for literal text. Only accept whole-string anchors.
+pub(super) enum LiteralPattern {
+    Exact(String),
+    Prefix(String),
+    Suffix(String),
+    Contains(String),
 }
 
-fn template_kind<'a>(mut elements: impl Iterator<Item = &'a Element>) -> &'static str {
-    if elements.any(|e| matches!(e, Element::Directive(_))) {
-        "template directive"
+impl LiteralPattern {
+    pub(super) fn parse(pattern: &str) -> Option<Self> {
+        use regex_syntax::hir::{HirKind, Look};
+        let hir = regex_syntax::Parser::new().parse(pattern).ok()?;
+        let mut terms = match hir.kind() {
+            HirKind::Concat(terms) => terms.as_slice(),
+            _ => std::slice::from_ref(&hir),
+        };
+        let start = matches!(terms.first()?.kind(), HirKind::Look(Look::Start));
+        let end = matches!(terms.last()?.kind(), HirKind::Look(Look::End));
+        if start {
+            terms = &terms[1..];
+        }
+        if end {
+            terms = &terms[..terms.len() - 1];
+        }
+        let text = match terms {
+            [] => String::new(),
+            [term] if let HirKind::Literal(bytes) = term.kind() => {
+                std::str::from_utf8(&bytes.0).ok()?.to_owned()
+            }
+            _ => return None,
+        };
+        Some(match (start, end) {
+            (true, true) => Self::Exact(text),
+            (true, false) => Self::Prefix(text),
+            (false, true) => Self::Suffix(text),
+            (false, false) => Self::Contains(text),
+        })
+    }
+}
+
+/// Each gap between fragments can be any string, including the empty
+/// string. Keep empty ends so that only the first and last are anchored.
+pub(super) struct PartialString {
+    parts: Vec<String>,
+}
+
+impl PartialString {
+    /// Fixed fragments can disprove equality, but a possible expansion
+    /// is never enough to prove equality.
+    pub(super) fn equals(&self, want: &str) -> Option<bool> {
+        let [prefix, middle @ .., suffix] = self.parts.as_slice() else {
+            unreachable!("partial strings have at least one interpolation")
+        };
+        let Some(mut rest) = want
+            .strip_prefix(prefix)
+            .and_then(|s| s.strip_suffix(suffix))
+        else {
+            return Some(false);
+        };
+        // The earliest occurrence leaves maximum space for later parts.
+        for part in middle {
+            let Some((_, tail)) = rest.split_once(part) else {
+                return Some(false);
+            };
+            rest = tail;
+        }
+        None
+    }
+
+    pub(super) fn matches(&self, pattern: &LiteralPattern) -> Option<bool> {
+        match pattern {
+            LiteralPattern::Exact(literal) => self.equals(literal),
+            LiteralPattern::Prefix(literal) => {
+                let prefix = &self.parts[0];
+                if prefix.starts_with(literal) {
+                    Some(true)
+                } else {
+                    (!literal.starts_with(prefix)).then_some(false)
+                }
+            }
+            LiteralPattern::Suffix(literal) => {
+                let suffix = self.parts.last().unwrap();
+                if suffix.ends_with(literal) {
+                    Some(true)
+                } else {
+                    (!literal.ends_with(suffix)).then_some(false)
+                }
+            }
+            LiteralPattern::Contains(literal) => self
+                .parts
+                .iter()
+                .any(|s| s.contains(literal))
+                .then_some(true),
+        }
+    }
+}
+
+fn template_value<'a>(elements: impl Iterator<Item = &'a Element>) -> Value {
+    let mut parts = Vec::new();
+    let mut text = String::new();
+    for element in elements {
+        match element {
+            // The parser has already decoded template escapes.
+            Element::Literal(part) => text.push_str(part.value()),
+            Element::Interpolation(i) => {
+                if i.strip.strip_start() || i.strip.strip_end() {
+                    return Value::Opaque("template with whitespace stripping");
+                }
+                if let Expression::String(s) = &i.expr {
+                    text.push_str(s.value());
+                } else {
+                    parts.push(std::mem::take(&mut text));
+                }
+            }
+            Element::Directive(_) => return Value::Opaque("template directive"),
+        }
+    }
+    if parts.is_empty() {
+        return Value::Scalar(text, Type::HclString);
+    }
+    parts.push(text);
+    // A lone interpolation may even have a non-string type.
+    if parts.iter().all(String::is_empty) {
+        Value::Opaque("interpolated template")
     } else {
-        "interpolated template"
+        Value::Partial(PartialString { parts })
     }
 }
 
