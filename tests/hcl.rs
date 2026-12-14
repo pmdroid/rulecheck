@@ -1,7 +1,6 @@
 mod common;
 
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -39,24 +38,9 @@ fn commit(root: &Path) -> String {
 }
 
 fn cli(root: &Path, args: &[&str], code: i32) -> Output {
-    let compiler = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("node_modules");
-    let cache = root.join(".compiler");
-    let key = Sha256::digest(
-        [
-            include_bytes!("../package.json").as_slice(),
-            include_bytes!("../package-lock.json").as_slice(),
-        ]
-        .concat(),
-    );
-    let entry = cache.join("rulecheck").join(format!("compiler-{key:x}"));
-    fs::create_dir_all(&entry).unwrap();
-    if !entry.join("node_modules").exists() {
-        std::os::unix::fs::symlink(compiler, entry.join("node_modules")).unwrap();
-    }
     run(
         Command::new(env!("CARGO_BIN_EXE_rulecheck"))
             .current_dir(root)
-            .env("XDG_CACHE_HOME", cache)
             .args(args),
         code,
     )

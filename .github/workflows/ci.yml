@@ -65,8 +65,8 @@ jobs:
           for archive in target/package/rulecheck-*.crate; do
             source="${archive%.crate}"
           done
-          cargo install --debug --locked --path "$source" --root "$RUNNER_TEMP/rulecheck-install"
-          RULECHECK_INSTALLED_BIN="$RUNNER_TEMP/rulecheck-install/bin/rulecheck" node --test tests/installed-cli.test.mjs tests/installed-sources.test.mjs tests/installed-docs.test.mjs tests/conformance.test.mjs
+          cargo install --debug --locked --path "$source" --root "$PWD/target/cli-install"
+          RULECHECK_INSTALLED_BIN="$PWD/target/cli-install/bin/rulecheck" node --test tests/installed-cli.test.mjs tests/installed-sources.test.mjs tests/installed-docs.test.mjs tests/conformance.test.mjs
 
   # Builds the release archives for every target and runs each one without Rust.
   release-archives:

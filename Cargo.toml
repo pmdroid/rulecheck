@@ -18,7 +18,7 @@ path = "src/installed.rs"
 
 [[bin]]
 name = "rulecheck-evaluator"
-path = "src/main.rs"
+path = "src/evaluator.rs"
 
 [dependencies]
 globset = "0.4"
@@ -37,7 +37,7 @@ tree-sitter = "=0.27.2"
 tree-sitter-bash = "=0.25.1"
 tree-sitter-rust = "=0.24.2"
 tree-sitter-language = "=0.1.9"
-# Experimental per-rule syntax backends.
+# Native TypeScript rule authoring and experimental syntax backends.
 oxc_allocator = "=0.158.0"
 oxc_ast = "=0.158.0"
 oxc_ast_visit = "=0.158.0"

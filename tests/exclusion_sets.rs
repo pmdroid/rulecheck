@@ -140,6 +140,15 @@ fn builder_resolves_sets_and_scan_and_fixtures_agree() {
     let repo = sample();
     let root = repo.path();
     let (policy, _) = run(build(root, &[]), 0);
+    let (native, _) = run(
+        Command::new(env!("CARGO_BIN_EXE_rulecheck"))
+            .arg("__rulecheck_policy_worker")
+            .arg(root)
+            .output()
+            .unwrap(),
+        0,
+    );
+    assert_eq!(native, policy);
     let document: Value = serde_json::from_str(&policy).unwrap();
     assert_eq!(
         document["sets"],
@@ -715,4 +724,30 @@ fn skipped_files_still_count_toward_the_text_budget() {
         "{stderr}"
     );
     assert!(stderr.contains("scan stopped at b.ts"), "{stderr}");
+}
+
+#[test]
+fn standalone_cli_skips_nested_repositories_and_refuses_directory_links() {
+    let repo = sample();
+    let root = repo.path();
+    let bin = tempfile::tempdir().unwrap();
+    let cli = bin.path().join("rulecheck");
+    fs::copy(env!("CARGO_BIN_EXE_rulecheck"), &cli).unwrap();
+    let validate = || {
+        Command::new(&cli)
+            .current_dir(root)
+            .arg("validate")
+            .output()
+            .unwrap()
+    };
+    write(
+        root,
+        ".rulecheck/rules/group/nested/.git",
+        "gitdir: ignored",
+    );
+    write(root, ".rulecheck/rules/group/nested/bad.rule.ts", "invalid");
+    run(validate(), 0);
+    symlink(root, root.join(".rulecheck/rules/group/link")).unwrap();
+    let (_, stderr) = run(validate(), 2);
+    assert!(stderr.contains("rules/group/link"), "{stderr}");
 }

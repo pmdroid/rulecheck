@@ -10,7 +10,7 @@ const configured = process.env.RULECHECK_INSTALLED_BIN;
 const cli = configured && resolve(configured);
 const rule = fileURLToPath(new URL("../.rulecheck/rules/no-legacy-mode.rule.ts", import.meta.url));
 
-test("Cargo-installed frontend evaluates rules with a pinned compiler", { skip: !cli }, (t) => {
+test("Cargo-installed frontend evaluates rules with native Oxc", { skip: !cli }, (t) => {
   const tmp = mkdtempSync(join(tmpdir(), "rulecheck-installed-"));
   t.after(() => rmSync(tmp, { recursive: true, force: true }));
   const cwd = join(tmp, "repo");
@@ -47,19 +47,19 @@ test("Cargo-installed frontend evaluates rules with a pinned compiler", { skip: 
   assert.match(run(cli, ["test"], 0, { NODE_OPTIONS: "--require=/must-not-be-loaded.cjs" }).stdout,
     /7 fixtures passed/);
   writeFileSync(join(shim, "npm"), "#!/bin/sh\nexit 99\n", { mode: 0o755 });
-  const warm = { PATH: `${shim}:${process.env.PATH}` };
-  assert.equal(run(cli, ["check"], 0, warm).stdout, "");
+  const native = { PATH: `${shim}:${process.env.PATH}` };
+  assert.equal(run(cli, ["check"], 0, native).stdout, "");
   write("config/app.toml", "legacy_mode=true\n");
-  const result = JSON.parse(run(cli, ["check", "--format", "json"], 1, warm).stdout);
+  const result = JSON.parse(run(cli, ["check", "--format", "json"], 1, native).stdout);
   assert.equal(result.findings[0].ruleId, "config/no-legacy-mode");
-  assert.match(result.tools.builder, /TypeScript 5\.9\.3/);
-  assert.equal(run(cli, ["check", "--commit", sha], 0, warm).stdout, "");
+  assert.match(result.tools.builder, /Oxc/);
+  assert.equal(run(cli, ["check", "--commit", sha], 0, native).stdout, "");
   // --text-budget passes through the installed frontend for both scan modes.
-  const budgeted = JSON.parse(run(cli, ["check", "--commit", sha, "--text-budget", "1", "--format", "json"], 0, warm).stdout);
+  const budgeted = JSON.parse(run(cli, ["check", "--commit", sha, "--text-budget", "1", "--format", "json"], 0, native).stdout);
   assert.equal(budgeted.source.textBudgetMiB, 1);
-  assert.match(run(cli, ["check", "--text-budget", "0"], 2, warm).stderr, /--text-budget requires a whole number of MiB from 1 to 1024/);
+  assert.match(run(cli, ["check", "--text-budget", "0"], 2, native).stderr, /--text-budget requires a whole number of MiB from 1 to 1024/);
   write(".rulecheck/rules/broken.rule.ts", "export const x = 1;\n");
-  const invalid = JSON.parse(run(cli, ["check", "--format", "json"], 2, warm).stdout);
+  const invalid = JSON.parse(run(cli, ["check", "--format", "json"], 2, native).stdout);
   assert.equal(invalid.outcome, "error");
   assert.match(invalid.diagnostics[0].message, /Expected the SDK marker import/);
 });

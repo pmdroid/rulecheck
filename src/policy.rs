@@ -14,8 +14,8 @@ use std::io::Read;
 pub const MAX_FILE: usize = 1024 * 1024;
 /// Policy limits, kept equal to `maxPolicy` and `maxRules` in tools/build.mjs,
 /// `maxPolicy` in bin/rulecheck.mjs and `maxItems` in schema/policy-v1.json.
-const MAX_POLICY: usize = 4 * 1024 * 1024;
-const MAX_RULES: usize = 1024;
+pub(crate) const MAX_POLICY: usize = 4 * 1024 * 1024;
+pub(crate) const MAX_RULES: usize = 1024;
 /// Inline `paths` and `exclude` globs per rule. Measured with globset 0.4.22, a
 /// set's match cost grows about linearly with its glob count (about 0.16 µs per
 /// path at 16 globs, 0.28 µs at 64 and 0.86 µs at 256), so the caps below bound
@@ -1327,5 +1327,14 @@ impl CompiledRule {
             _ => None,
         };
         Some(template.render(captures.as_ref()))
+    }
+}
+
+/// Check the typed shape before aggregation so a malformed source names its file.
+pub(crate) fn validate_source(json: &str, set: bool) -> serde_json::Result<()> {
+    if set {
+        serde_json::from_str::<SetSource>(json).map(|_| ())
+    } else {
+        serde_json::from_str::<Rule>(json).map(|_| ())
     }
 }

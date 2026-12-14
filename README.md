@@ -6,7 +6,7 @@ Turn repository conventions into deterministic checks. Write rules in TypeScript
 
 ## Quickstart
 
-You need Git and Node.js 20+ with npm on Linux or macOS. Install the CLI with Rust/Cargo, or [download a prebuilt archive](https://github.com/pmdroid/rulecheck/releases).
+The native CLI needs Git on Linux or macOS. Install the CLI with Rust/Cargo, or [download a prebuilt archive](https://github.com/pmdroid/rulecheck/releases).
 
 ```sh
 cargo install --locked rulecheck
@@ -46,7 +46,7 @@ printf 'legacy_mode = true\n' > config/app.toml
 rulecheck check   # exit 1: config/app.toml:1:1 [config/no-legacy-mode]
 ```
 
-New candidate files need `git add` before `rulecheck check`, or use `rulecheck check --untracked` locally. The CLI parses rule files as data, not code, and caches its own pinned TypeScript compiler. It does not write a policy JSON file. The [npm package](https://www.npmjs.com/package/@pmdroid/rulecheck) is optional for CLI use and provides types for authoring rules.
+New candidate files need `git add` before `rulecheck check`, or use `rulecheck check --untracked` locally. The CLI uses Oxc in Rust to read static TypeScript declarations without executing rule files. Checks run offline without Node.js, npm or a compiler cache. It does not write a policy JSON file. The [npm package](https://www.npmjs.com/package/@pmdroid/rulecheck) is optional for CLI use and provides types for authoring rules.
 
 ## What to check
 
@@ -58,6 +58,8 @@ New candidate files need `git add` before `rulecheck check`, or use `rulecheck c
 Use [Choose a check](https://github.com/pmdroid/rulecheck/blob/main/docs/src/content/docs/capabilities.md) for examples and limits, [Baselines](https://github.com/pmdroid/rulecheck/blob/main/docs/src/content/docs/baselines.md) to adopt rules on existing code, and [CI](https://github.com/pmdroid/rulecheck/blob/main/docs/src/content/docs/ci.md) to check an exact commit. Exit codes: `0` clean, `1` violations, `2` unable to fully judge. Exit `2` is never a pass, even if verified partial findings are returned.
 
 ## Development
+
+Node.js and npm are used for SDK development, the reference builder, and compatibility tests.
 
 ```sh
 npm ci --ignore-scripts

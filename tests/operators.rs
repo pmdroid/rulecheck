@@ -1,7 +1,6 @@
 mod common;
 
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -76,21 +75,6 @@ fn installed_cli_shares_captures_and_reports_exact_spans_in_both_modes() {
     let cli = |args: &[&str]| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_rulecheck"));
         command.current_dir(root).args(args);
-        let compiler = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("node_modules");
-        let cache = root.join("compiler");
-        let key = Sha256::digest(
-            [
-                include_bytes!("../package.json").as_slice(),
-                include_bytes!("../package-lock.json").as_slice(),
-            ]
-            .concat(),
-        );
-        let cache_entry = cache.join("rulecheck").join(format!("compiler-{key:x}"));
-        fs::create_dir_all(&cache_entry).unwrap();
-        if !cache_entry.join("node_modules").exists() {
-            std::os::unix::fs::symlink(compiler, cache_entry.join("node_modules")).unwrap();
-        }
-        command.env("XDG_CACHE_HOME", cache);
         command
     };
     run(&mut cli(&["test", "--strict-fixtures"]), 0);

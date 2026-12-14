@@ -426,12 +426,24 @@ fn both_discovery_modes_accept_1024_rules_and_refuse_1025_with_one_message() {
     let full = commit(root, "Synthetic policy at the rule limit");
     let (policy, _) = run(install.build(root, &[]), 0);
     let (exact, _) = run(install.build(root, &["--commit", &full]), 0);
+    let native = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_rulecheck"))
+            .arg("__rulecheck_policy_worker")
+            .arg(root)
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    assert_eq!(run(native(&[]), 0).0, policy);
+    assert_eq!(run(native(&[&full]), 0).0, exact);
     assert_eq!(policy, exact);
     let (list, _) = run(evaluate(&["list"], policy.as_bytes(), root), 0);
     assert_eq!(list.lines().count(), LIMIT);
 
     write(root, &rule_path(LIMIT), &rule_source(LIMIT));
     let over = commit(root, "One rule past the limit");
+    run(native(&[]), 2);
+    run(native(&[&over]), 2);
     let message = "rulecheck build: .rulecheck/rules: more than 1024 .rule.ts files; \
                    a policy holds at most 1024 rules\n";
     let (_, stderr) = run(install.build(root, &[]), 2);
