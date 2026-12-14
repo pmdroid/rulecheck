@@ -175,8 +175,8 @@ Both report the same 4 findings. Each file is read once either way, so the scan 
   "resultVersion": 1,
   "source": { "commit": null, "mode": "working-tree" },
   "tools": {
-    "builder": "rulecheck-builder 0.3.0 (Oxc)",
-    "evaluator": "rulecheck 0.3.0"
+    "builder": "rulecheck-builder 0.4.0 (Oxc)",
+    "evaluator": "rulecheck 0.4.0"
   }
 }
 ```
@@ -218,7 +218,7 @@ The contract:
       "tags": ["adr/0007", "domain/billing"]
     }
   ],
-  "tools": { "evaluator": "rulecheck 0.3.0" }
+  "tools": { "evaluator": "rulecheck 0.4.0" }
 }
 ```
 
