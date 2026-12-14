@@ -5,8 +5,18 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 
-const installed = process.env.RULECHECK_INSTALLED_BIN;
+// Only execute a binary at a known build or Cargo install location. The
+// environment selects a test target but cannot supply the command to spawn.
+const configured = process.env.RULECHECK_INSTALLED_BIN;
+const targets = [
+  fileURLToPath(new URL("../target/cli-install/bin/rulecheck", import.meta.url)),
+  fileURLToPath(new URL("../target/debug/rulecheck", import.meta.url)),
+  fileURLToPath(new URL("../target/release/rulecheck", import.meta.url)),
+];
+const installed = configured && targets.find((target) => target === resolve(configured));
+if (configured && !installed) throw new Error("Install the test CLI with cargo install --path . --root target/cli-install");
 const marker = 'import { defineRule } from "@pmdroid/rulecheck";\n';
 const rule = marker + [
   'const pattern = { kind: "literal", value: `obsolete` };',
@@ -27,7 +37,6 @@ function setup(t) {
   const path = join(cwd, ".rulecheck/rules/a.rule.ts");
   const set = join(cwd, ".rulecheck/sets/shared/generated.set.ts");
   const bin = join(dir, "bin");
-  const cli = resolve(installed);
   mkdirSync(bin);
   symlinkSync(execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim(), join(bin, "git"));
   mkdirSync(join(cwd, ".rulecheck/rules"), { recursive: true });
@@ -42,7 +51,7 @@ function setup(t) {
   git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "demo");
   const cache = join(dir, "cache");
   const run = (args, code = 0) => {
-    const result = spawnSync(cli, args, {
+    const result = spawnSync(installed, args, {
       cwd, encoding: "utf8", timeout: 15000,
       env: { ...process.env, PATH: bin, XDG_CACHE_HOME: cache },
     });
